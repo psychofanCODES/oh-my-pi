@@ -19,7 +19,7 @@ import {
 import { settings } from "../config/settings";
 import { discoverAgents } from "../task/discovery";
 import type { AgentDefinition } from "../task/types";
-import { cfgCustomSubagentsAtMention } from "./settings";
+import { cfgCustomSubagentsAtMention, safeGetCustom } from "./settings";
 
 const MAX_AGENT_ITEMS = 25;
 const CACHE_TTL_MS = 60_000;
@@ -83,7 +83,7 @@ export class SubagentMentionSource implements MentionSource {
 	}
 
 	warm(): void {
-		if (!cfgCustomSubagentsAtMention.get(settings)) return;
+		if (!safeGetCustom(() => cfgCustomSubagentsAtMention.get(settings), true)) return;
 		const cwd = this.#host.getCwd();
 		if (!this.#isFresh(cwd)) void this.#refresh(cwd);
 	}
@@ -122,7 +122,7 @@ export class SubagentMentionSource implements MentionSource {
 	}
 
 	querySync(q: MentionQuery): MentionSourceResult {
-		if (!cfgCustomSubagentsAtMention.get(settings)) {
+		if (!safeGetCustom(() => cfgCustomSubagentsAtMention.get(settings), true)) {
 			return { category: "agents", items: [], bestTier: MATCH_TIER.None, total: 0, available: false };
 		}
 		const cwd = this.#host.getCwd();
@@ -132,7 +132,7 @@ export class SubagentMentionSource implements MentionSource {
 	}
 
 	async queryAsync(q: MentionQuery, signal: AbortSignal): Promise<MentionSourceResult | null> {
-		if (!cfgCustomSubagentsAtMention.get(settings)) return null;
+		if (!safeGetCustom(() => cfgCustomSubagentsAtMention.get(settings), true)) return null;
 		const cwd = this.#host.getCwd();
 		if (this.#isFresh(cwd) || signal.aborted) return null;
 		const snap = await this.#refresh(cwd);

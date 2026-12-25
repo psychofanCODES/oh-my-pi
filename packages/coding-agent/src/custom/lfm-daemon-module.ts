@@ -42,15 +42,22 @@ interface StartParams {
 	idleMinutes?: number;
 }
 
+function defaultPort(): number {
+	const raw = Number(process.env.OMP_LFM_MLX_PORT);
+	return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : DEFAULT_LFM_MLX_PORT;
+}
+
 let activeChild: ManagedChild | undefined;
 let activeStartedAt: number | undefined;
 let activeHost = DEFAULT_LFM_MLX_HOST;
-let activePort = DEFAULT_LFM_MLX_PORT;
+let activePort = defaultPort();
 let activeModel = DEFAULT_LFM_MLX_MODEL;
 let activeIdleMinutes = DEFAULT_IDLE_MINUTES;
 let lastError: string | undefined;
 let idleTimer: NodeJS.Timeout | undefined;
 let lifecycleGen = 0;
+let lastTouchAt = Date.now();
+let disposed = false;
 let opChain: Promise<unknown> = Promise.resolve();
 
 function serializeLifecycle<T>(fn: () => Promise<T>): Promise<T> {
@@ -71,7 +78,7 @@ function resolveStartParams(raw: unknown): Required<Pick<StartParams, "host" | "
 	const port =
 		typeof input.port === "number" && Number.isInteger(input.port) && input.port > 0 && input.port < 65536
 			? input.port
-			: Number(process.env.OMP_LFM_MLX_PORT) || DEFAULT_LFM_MLX_PORT;
+			: defaultPort();
 	const idleMinutes =
 		typeof input.idleMinutes === "number" && input.idleMinutes >= 1 && input.idleMinutes <= 240
 			? input.idleMinutes
@@ -89,15 +96,23 @@ function resolveStartParams(raw: unknown): Required<Pick<StartParams, "host" | "
 }
 
 function resetIdleTimer(): void {
+	lastTouchAt = Date.now();
 	if (idleTimer) {
 		clearTimeout(idleTimer);
 		idleTimer = undefined;
 	}
-	if (!activeChild) return;
+	if (!activeChild || disposed) return;
 	idleTimer = setTimeout(() => {
 		idleTimer = undefined;
-		logger.debug("lfm-mlx: stopping server after idle timeout", { idleMinutes: activeIdleMinutes });
-		void stopServer("idle timeout");
+		void serializeLifecycle(async () => {
+			if (!activeChild || disposed) return;
+			if (Date.now() - lastTouchAt < activeIdleMinutes * 60_000) {
+				resetIdleTimer();
+				return;
+			}
+			logger.debug("lfm-mlx: stopping server after idle timeout", { idleMinutes: activeIdleMinutes });
+			await stopServer("idle timeout");
+		});
 	}, activeIdleMinutes * 60_000);
 	idleTimer.unref?.();
 }
@@ -139,7 +154,7 @@ async function waitForHealth(host: string, port: number, child: ManagedChild): P
 		exited = true;
 	});
 	while (Date.now() < deadline) {
-		if (exited || activeChild !== child) return false;
+		if (disposed || exited || activeChild !== child) return false;
 		if (await probeHealth(host, port, 1000)) return true;
 		await Bun.sleep(HEALTH_POLL_MS);
 	}
@@ -190,15 +205,18 @@ async function stopServer(reason: string): Promise<LfmDaemonStatus> {
 }
 
 async function startServer(context: ModuleContext, rawParams: unknown): Promise<LfmDaemonStatus> {
+	if (disposed) return await buildStatus();
 	const myGen = ++lifecycleGen;
+	let expectedGen = myGen;
 	const params = resolveStartParams(rawParams);
 	activeIdleMinutes = params.idleMinutes;
 
-	if (activeChild && (await probeHealth(activeHost, activePort, 600))) {
+	const sameTarget = activeHost === params.host && activePort === params.port && activeModel === params.model;
+	if (activeChild && sameTarget && (await probeHealth(activeHost, activePort, 600))) {
 		resetIdleTimer();
 		return await buildStatus();
 	}
-	if (myGen !== lifecycleGen) return await buildStatus();
+	if (disposed || lifecycleGen !== expectedGen) return await buildStatus();
 
 	const pythonPath = path.join(params.venvDir, "bin", "python");
 	if (!fs.existsSync(pythonPath)) {
@@ -209,7 +227,8 @@ async function startServer(context: ModuleContext, rawParams: unknown): Promise<
 	lastError = undefined;
 	if (activeChild) {
 		await stopServer("restarting");
-		if (myGen + 1 !== lifecycleGen) return await buildStatus();
+		expectedGen = lifecycleGen;
+		if (disposed) return await buildStatus();
 	}
 	activeHost = params.host;
 	activePort = params.port;
@@ -220,7 +239,7 @@ async function startServer(context: ModuleContext, rawParams: unknown): Promise<
 	if (await probeHealth(activeHost, activePort, 500)) {
 		return await buildStatus();
 	}
-	if (myGen !== lifecycleGen && myGen + 1 !== lifecycleGen) return await buildStatus();
+	if (disposed || lifecycleGen !== expectedGen) return await buildStatus();
 
 	const env: Record<string, string> = {
 		HOME: os.homedir(),
@@ -313,7 +332,12 @@ export const lfmDaemonModule: DaemonModule = {
 				throw new Error(`unknown lfm-mlx method: ${method}`);
 		}
 	},
+	init() {
+		disposed = false;
+	},
 	async dispose() {
-		await stopServer("daemon shutdown");
+		disposed = true;
+		lifecycleGen += 1;
+		await serializeLifecycle(() => stopServer("daemon shutdown"));
 	},
 };

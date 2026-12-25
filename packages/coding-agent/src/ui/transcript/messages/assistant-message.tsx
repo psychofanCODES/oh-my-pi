@@ -36,7 +36,7 @@
 import type { AssistantMessage, ImageContent, ThinkingContent } from "@oh-my-pi/pi-ai";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
 import { settings } from "../../../config/settings";
-import { cfgCustomThinkingCollapsedByDefault } from "../../../custom/settings";
+import { cfgCustomThinkingCollapsedByDefault, safeGetCustom } from "../../../custom/settings";
 import {
 	computed,
 	effect,
@@ -491,8 +491,9 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				live: thinkingLive,
 				stream: streaming,
 				collapsed:
-					toggles.get(first) ?? (!thinkingLive && !expand && cfgCustomThinkingCollapsedByDefault.get(settings)),
-				collapsible: toggles.has(first) || cfgCustomThinkingCollapsedByDefault.get(settings),
+					toggles.get(first) ??
+					(!thinkingLive && !expand && safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true)),
+				collapsible: toggles.has(first) || safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true),
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,

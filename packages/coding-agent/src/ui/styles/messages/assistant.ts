@@ -47,6 +47,7 @@ import {
 	cfgCustomThinkingCollapsedByDefault,
 	cfgCustomThinkingPlainStyle,
 	cfgCustomThinkingPreviewLines,
+	safeGetCustom,
 } from "../../../custom/settings";
 import { providerDisplayText } from "../../transcript/provider-text";
 import { terminalPaddingX } from "../terminal-padding";
@@ -144,7 +145,7 @@ function markdownRows(child: MarkdownNode, cx: PaintContext, thinking: boolean):
 	const text = term.source ?? props.text ?? "";
 	const source = term.chips?.length ? paintRichTextChips(theme, text, term.chips, hyperlinks) : text;
 	const paddingX = terminalPaddingX();
-	const plainThinking = cfgCustomThinkingPlainStyle.get(settings);
+	const plainThinking = safeGetCustom(() => cfgCustomThinkingPlainStyle.get(settings), true);
 	const textStyle = thinking
 		? plainThinking
 			? "muted"
@@ -301,8 +302,10 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			const term = termOf<SectionTerm>(child);
 			const body = child.children().find(c => c.kind === "md");
 			const isLive = term.live === true;
-			const useCollapsible = !isLive && (term.collapsible === true || cfgCustomThinkingCollapsedByDefault.get(settings));
-			const collapsed = useCollapsible && (term.collapsed ?? cfgCustomThinkingCollapsedByDefault.get(settings));
+			const defaultCollapse = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
+			const plainStyle = safeGetCustom(() => cfgCustomThinkingPlainStyle.get(settings), true);
+			const useCollapsible = !isLive && (term.collapsible === true || defaultCollapse);
+			const collapsed = useCollapsible && (term.collapsed ?? defaultCollapse);
 			const pad = " ".repeat(terminalPaddingX());
 			// `ThinkingPart.took` is in milliseconds; convert to whole seconds.
 			const tookSeconds = typeof term.took === "number" && term.took > 0 ? Math.max(0, Math.round(term.took / 1000)) : 0;
@@ -310,9 +313,7 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			if (useCollapsible && body) {
 				const chevron = collapsed ? "▸" : "▾";
 				const headerLabel = `${chevron} Thought${tookSuffix}`;
-				const headerText = cfgCustomThinkingPlainStyle.get(settings)
-					? theme.fg("muted", headerLabel)
-					: theme.fg("thinkingText", headerLabel);
+				const headerText = plainStyle ? theme.fg("muted", headerLabel) : theme.fg("thinkingText", headerLabel);
 				hits.push({
 					row: rows.length,
 					col: 0,
@@ -327,7 +328,7 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			if (body) {
 				const frame = markdownRows(body, cx, true);
 				if (useCollapsible && collapsed) {
-					const previewLines = Math.max(0, cfgCustomThinkingPreviewLines.get(settings));
+					const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 2));
 					const shown = previewLines > 0 ? frame.rows.slice(0, previewLines) : [];
 					if (shown.length > 0) rows.push(...shown);
 					const hiddenCount = frame.rows.length - shown.length;

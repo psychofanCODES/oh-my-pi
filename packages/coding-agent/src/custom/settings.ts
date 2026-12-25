@@ -6,6 +6,18 @@
  */
 import { register } from "../config/registry";
 
+/**
+ * Safely read a custom setting when callers (tests, benches, SDK embedders)
+ * invoke UI painters or mention sources before `Settings.init()` has run.
+ */
+export function safeGetCustom<T>(reader: () => T, fallback: T): T {
+	try {
+		return reader();
+	} catch {
+		return fallback;
+	}
+}
+
 export const cfgCustomLfmBackend = register({
 	id: "custom.lfm.backend",
 	type: "enum",

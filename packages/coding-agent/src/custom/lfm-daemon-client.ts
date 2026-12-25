@@ -88,7 +88,7 @@ export async function getLfmStatus(): Promise<LfmCombinedStatus> {
 }
 
 export async function startLfmDaemon(idleMinutes = 15): Promise<LfmDaemonStatus> {
-	const status = (await callDaemon("start", { idleMinutes })) ?? fallbackMlxStatus(false);
+	const status = (await callDaemon("start", { idleMinutes, port: resolveMlxPort() })) ?? fallbackMlxStatus(false);
 	if (status.healthy) clearLocalBackendFailure("local-mlx");
 	return status;
 }
@@ -98,10 +98,12 @@ export async function stopLfmDaemon(): Promise<LfmDaemonStatus> {
 }
 
 export async function restartLfmDaemon(idleMinutes = 15): Promise<LfmDaemonStatus> {
-	const status = (await callDaemon("restart", { idleMinutes })) ?? fallbackMlxStatus(false);
+	const status = (await callDaemon("restart", { idleMinutes, port: resolveMlxPort() })) ?? fallbackMlxStatus(false);
 	if (status.healthy) clearLocalBackendFailure("local-mlx");
 	return status;
 }
+
+let inflightWarm: Promise<boolean> | undefined;
 
 export async function ensureLfmRunning(idleMinutes = 15, signal?: AbortSignal): Promise<boolean> {
 	if (signal?.aborted || isLocalBackendInCooldown("local-mlx")) return false;
@@ -113,20 +115,33 @@ export async function ensureLfmRunning(idleMinutes = 15, signal?: AbortSignal): 
 		return true;
 	}
 	if (signal?.aborted) return false;
-	// Fire startup in the background without holding speech slots hostage for up to 45s.
-	const warm = startLfmDaemon(idleMinutes).then(st => {
-		if (st.healthy) clearLocalBackendFailure("local-mlx");
-		else markLocalBackendFailure("local-mlx");
-		return st.healthy;
-	});
+	// Fire startup in the background (singleflight) without holding speech slots hostage for up to 45s.
+	const warm = (inflightWarm ??= startLfmDaemon(idleMinutes)
+		.then(st => {
+			if (st.healthy) clearLocalBackendFailure("local-mlx");
+			else markLocalBackendFailure("local-mlx");
+			return st.healthy;
+		})
+		.finally(() => {
+			inflightWarm = undefined;
+		}));
 	const raceTimeout = Bun.sleep(1500).then(() => false);
+	let onAbort: (() => void) | undefined;
 	const abortRace = signal
 		? new Promise<boolean>(resolve => {
-				if (signal.aborted) resolve(false);
-				else signal.addEventListener("abort", () => resolve(false), { once: true });
+				if (signal.aborted) {
+					resolve(false);
+					return;
+				}
+				onAbort = () => resolve(false);
+				signal.addEventListener("abort", onAbort, { once: true });
 			})
 		: new Promise<boolean>(() => {});
-	return await Promise.race([warm, raceTimeout, abortRace]);
+	try {
+		return await Promise.race([warm, raceTimeout, abortRace]);
+	} finally {
+		if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+	}
 }
 
 export function formatMlxStatusLine(status: LfmCombinedStatus): string {
