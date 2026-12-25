@@ -95,3 +95,11 @@ packages/coding-agent/bench/boot-baseline.json
 /.bazelrc.user
 
 .parity/
+
+# Public-fork privacy guards (never commit local voiceprints, audio, or private prompts)
+*.safetensors
+*jarvis*
+*.wav
+*.mp3
+local-prompts/
+.omp-private/
