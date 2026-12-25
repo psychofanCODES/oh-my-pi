@@ -355,7 +355,11 @@ function tryRealpath(p: string): string | undefined {
  * and not in the Nix store. Judged from the running build alone, without the
  * package-manager probes `omp update` runs.
  */
+/** David custom fork: set true to block upstream self-update overwrites while keeping upstream code conflict-free. */
+const CUSTOM_FORK_UPDATES_DISABLED = true;
+
 export async function canSelfUpdate(): Promise<boolean> {
+	if (CUSTOM_FORK_UPDATES_DISABLED) return false;
 	if (isSourceCheckout()) return false;
 	if (isPathInDirectory(isCompiledBinary() ? process.execPath : import.meta.dir, NIX_STORE_DIR)) return false;
 	return (await managedInstallName(process.execPath)) === undefined;
@@ -2528,6 +2532,11 @@ async function runManagedUpdate(
  * fails, or when another update holds the install lock.
  */
 export async function runUpdateCommand(opts: UpdateOptions): Promise<UpdateOutcome> {
+	if (CUSTOM_FORK_UPDATES_DISABLED) {
+		const reason = "This is a custom OMP fork (david-custom). Run 'omp-fork-update' to pull upstream releases safely.";
+		console.log(chalk.yellow(reason));
+		return { kind: "unsupported", reason };
+	}
 	const omp = await resolveEffectiveOmp();
 	const manager = omp ? await managedInstallName(omp.launcher) : undefined;
 	if (omp && manager) {

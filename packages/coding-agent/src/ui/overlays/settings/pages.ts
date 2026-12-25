@@ -18,4 +18,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingTab, SettingsPage>> = {
 	tools: { label: "Tools", lead: "Which tools the model has, their limits and the external integrations." },
 	tasks: { label: "Tasks", lead: "Modes, subagents, isolation and custom commands." },
 	providers: { label: "Providers", lead: "Services, provider protocols, timeouts and privacy." },
+	custom: {
+		label: "Custom",
+		lead: "Local LFM3 server watcher, dual voices, collapsible thinking blocks and custom tweaks.",
+	},
 };
