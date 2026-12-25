@@ -63,6 +63,8 @@ const IDLE_FLUSH_MS = 1000;
 const COALESCE_MIN_CHARS = 400;
 /** Bounded rewrite concurrency across utterances. */
 const MAX_REWRITES_IN_FLIGHT = 2;
+/** Skip LLM rewrite for overflow blocks once this many blocks are already waiting. */
+const MAX_REWRITE_BACKLOG = 2;
 
 /**
  * How long a cloud speech model that failed permanently (missing key, 4xx) is
@@ -391,7 +393,12 @@ export class Vocalizer {
 
 	/** Run one rewrite through the bounded slot pool; never rejects. */
 	async #boundedRewrite(block: string, signal: AbortSignal): Promise<string | null> {
-		await this.#acquireSlot();
+		if (!this.#enhancer) return null;
+		// Backlog cap: keep speech moving with mechanical cleanup instead of falling far behind.
+		if (this.#slotWaiters.length >= MAX_REWRITE_BACKLOG) return null;
+		const local = this.#enhancer.prefersLocalBackend();
+		const maxSlots = local ? 1 : MAX_REWRITES_IN_FLIGHT;
+		await this.#acquireSlot(maxSlots);
 		try {
 			if (signal.aborted || !this.#enhancer) return null;
 			return await this.#enhancer.rewrite(block, signal);
@@ -400,8 +407,9 @@ export class Vocalizer {
 		}
 	}
 
-	#acquireSlot(): Promise<void> {
-		if (this.#rewriteSlots > 0) {
+	#acquireSlot(maxSlots = MAX_REWRITES_IN_FLIGHT): Promise<void> {
+		const inFlight = MAX_REWRITES_IN_FLIGHT - this.#rewriteSlots;
+		if (inFlight < maxSlots && this.#rewriteSlots > 0) {
 			this.#rewriteSlots--;
 			return Promise.resolve();
 		}

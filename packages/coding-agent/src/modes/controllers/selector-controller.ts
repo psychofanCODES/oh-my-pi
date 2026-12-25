@@ -36,6 +36,15 @@ import { formatModelSelectorValue } from "../../config/model-selector";
 import type { ModelSpeed } from "../../config/service-tier";
 import { configuredProviderIconValue, saveProviderIcon } from "../../config/provider-icons";
 import { settings } from "../../config/settings";
+import {
+	buildDaemonActionOptions,
+	formatMlxStatusLine,
+	getLfmStatus,
+	restartLfmDaemon,
+	startLfmDaemon,
+	stopLfmDaemon,
+} from "../../custom/lfm-daemon-client";
+import { cfgCustomLfmDaemonAction, cfgCustomLfmIdleMinutes } from "../../custom/settings";
 import { createSettingsHost } from "../../config/settings-ui";
 import { createPluginSettingsHost } from "../../extensibility/plugins/settings-host";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -522,11 +531,11 @@ export class SelectorController {
 		if (this.#focusOpenMenu("settings")) return;
 		const menu = this.#claimMenu("settings");
 		// Startup-deferred extensions bind first, so the todo backend row lists their backends.
-		const themes = this.ctx.session.hasPendingDeferredExtensions
+		const themesPromise = this.ctx.session.hasPendingDeferredExtensions
 			? Promise.all([listThemes(), this.ctx.session.loadDeferredExtensions()]).then(([names]) => names)
 			: listThemes();
-		themes
-			.then(availableThemes => {
+		Promise.all([themesPromise, getLfmStatus()])
+			.then(([availableThemes, lfmStatus]) => {
 				if (this.#openMenus.get("settings") !== menu) return;
 				// Fullscreen settings editor on the alternate screen: the transcript stays untouched underneath.
 				this.#showFullscreenMenu(
@@ -539,6 +548,7 @@ export class SelectorController {
 								availableThemes,
 								runtimeOptions: new Map([
 									[cfgTodoBackend.id, this.#todoBackendOptions()],
+									[cfgCustomLfmDaemonAction.id, buildDaemonActionOptions(lfmStatus)],
 									...liveDeviceSettingOptions(),
 								]),
 								providers: [
@@ -921,10 +931,43 @@ export class SelectorController {
 	 * setting applies through handle listeners owned by the session and InteractiveMode.
 	 */
 	handleSettingChange(id: string, value: unknown): void {
+		if (id === cfgCustomLfmDaemonAction.id && typeof value === "string") {
+			void this.#runLfmDaemonAction(value);
+			return;
+		}
 		if (id !== cfgDefaultThinkingLevel.id || typeof value !== "string") return;
 		const level = parseConfiguredThinkingLevel(value);
 		if (level === undefined || level === this.ctx.session.configuredThinkingLevel()) return;
 		this.ctx.session.setThinkingLevel(level);
+	}
+
+	async #runLfmDaemonAction(action: string): Promise<void> {
+		const idleMinutes = cfgCustomLfmIdleMinutes.get(this.ctx.session.settings);
+		try {
+			if (action === "start") {
+				const st = await startLfmDaemon(idleMinutes);
+				this.ctx.showStatus(
+					st.healthy
+						? `MLX LFM3 server started on :${st.port}${st.pid ? ` (PID ${st.pid})` : ""}.`
+						: `MLX LFM3 server failed to start${st.lastError ? `: ${st.lastError}` : "."}`,
+				);
+			} else if (action === "stop") {
+				await stopLfmDaemon();
+				this.ctx.showStatus("MLX LFM3 server stopped.");
+			} else if (action === "restart") {
+				const st = await restartLfmDaemon(idleMinutes);
+				this.ctx.showStatus(
+					st.healthy
+						? `MLX LFM3 server restarted on :${st.port}${st.pid ? ` (PID ${st.pid})` : ""}.`
+						: `MLX LFM3 server failed to restart${st.lastError ? `: ${st.lastError}` : "."}`,
+				);
+			} else {
+				const combined = await getLfmStatus();
+				this.ctx.showStatus(formatMlxStatusLine(combined));
+			}
+		} catch (error) {
+			this.ctx.showError(`MLX daemon action failed: ${errorMessage(error)}`);
+		}
 	}
 
 	/**

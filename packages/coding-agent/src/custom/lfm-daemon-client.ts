@@ -1,0 +1,129 @@
+/**
+ * Client helper for the managed `lfm-mlx` daemon module and optional Ollama
+ * Desktop reachability check. Powers `/settings -> Custom` watcher controls
+ * and fast fail-open auto-start inside local speech rewriting.
+ */
+import type { SubmenuOption } from "../config/settings-defs";
+import { daemonClient } from "../daemon/client";
+import {
+	DEFAULT_LFM_MLX_HOST,
+	DEFAULT_LFM_MLX_PORT,
+	LFM_MLX_KIND,
+	LFM_MLX_VERSION,
+	type LfmDaemonStatus,
+} from "./lfm-daemon-module";
+
+const OLLAMA_URL = "http://127.0.0.1:11434/api/tags";
+const CIRCUIT_COOLDOWN_MS = 30_000;
+
+export interface LfmCombinedStatus {
+	readonly mlx: LfmDaemonStatus;
+	readonly ollamaReachable: boolean;
+}
+
+const offlineUntil = new Map<string, number>();
+
+export function isLocalBackendInCooldown(providerKey: string): boolean {
+	return (offlineUntil.get(providerKey) ?? 0) > Date.now();
+}
+
+export function markLocalBackendFailure(providerKey: string): void {
+	offlineUntil.set(providerKey, Date.now() + CIRCUIT_COOLDOWN_MS);
+}
+
+export function clearLocalBackendFailure(providerKey: string): void {
+	offlineUntil.delete(providerKey);
+}
+
+async function probeUrl(url: string, timeoutMs = 450): Promise<boolean> {
+	try {
+		const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+async function callDaemon(method: "status" | "start" | "stop" | "restart" | "touch", params?: Record<string, unknown>): Promise<LfmDaemonStatus | null> {
+	try {
+		const daemon = await daemonClient();
+		if (daemon.welcome.caps[LFM_MLX_KIND] !== LFM_MLX_VERSION) return null;
+		return (await daemon.call(LFM_MLX_KIND, method, params ?? {})) as LfmDaemonStatus;
+	} catch {
+		return null;
+	}
+}
+
+function fallbackMlxStatus(healthy: boolean): LfmDaemonStatus {
+	return {
+		running: healthy,
+		healthy,
+		host: DEFAULT_LFM_MLX_HOST,
+		port: DEFAULT_LFM_MLX_PORT,
+		model: "LiquidAI/LFM3-VL-2B-MLX-4bit",
+		idleMinutes: 15,
+		lowPowerMode: null,
+	};
+}
+
+export async function getLfmStatus(): Promise<LfmCombinedStatus> {
+	const [mlx, ollamaReachable] = await Promise.all([
+		callDaemon("status").then(async status => status ?? fallbackMlxStatus(await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${DEFAULT_LFM_MLX_PORT}/health`))),
+		probeUrl(OLLAMA_URL),
+	]);
+	return { mlx, ollamaReachable };
+}
+
+export async function startLfmDaemon(idleMinutes = 15): Promise<LfmDaemonStatus> {
+	const status = (await callDaemon("start", { idleMinutes })) ?? fallbackMlxStatus(false);
+	if (status.healthy) clearLocalBackendFailure("local-mlx");
+	return status;
+}
+
+export async function stopLfmDaemon(): Promise<LfmDaemonStatus> {
+	return (await callDaemon("stop")) ?? fallbackMlxStatus(false);
+}
+
+export async function restartLfmDaemon(idleMinutes = 15): Promise<LfmDaemonStatus> {
+	const status = (await callDaemon("restart", { idleMinutes })) ?? fallbackMlxStatus(false);
+	if (status.healthy) clearLocalBackendFailure("local-mlx");
+	return status;
+}
+
+export async function ensureLfmRunning(idleMinutes = 15): Promise<boolean> {
+	if (isLocalBackendInCooldown("local-mlx")) return false;
+	const alreadyUp = await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${DEFAULT_LFM_MLX_PORT}/health`, 350);
+	if (alreadyUp) {
+		void callDaemon("touch");
+		clearLocalBackendFailure("local-mlx");
+		return true;
+	}
+	const status = await startLfmDaemon(idleMinutes);
+	if (!status.healthy) {
+		markLocalBackendFailure("local-mlx");
+		return false;
+	}
+	clearLocalBackendFailure("local-mlx");
+	return true;
+}
+
+export function formatMlxStatusLine(status: LfmCombinedStatus): string {
+	const mlxText = status.mlx.healthy
+		? `MLX ON${status.mlx.pid ? ` (PID ${status.mlx.pid})` : ""} :${status.mlx.port}`
+		: status.mlx.running
+			? `MLX starting :${status.mlx.port}`
+			: `MLX OFF${status.mlx.lastError ? ` (${status.mlx.lastError.slice(0, 60)})` : ""}`;
+	const powerText = status.mlx.lowPowerMode ? " · Low Power" : "";
+	const ollamaText = status.ollamaReachable ? " · Ollama ON" : " · Ollama off";
+	return `${mlxText}${powerText}${ollamaText}`;
+}
+
+export function buildDaemonActionOptions(status?: LfmCombinedStatus): SubmenuOption[] {
+	const summary = status ? formatMlxStatusLine(status) : "Check status on select";
+	return [
+		{ value: "status", label: `Status: ${summary}`, description: "Refresh live MLX server and Ollama status." },
+		{ value: "start", label: "Start MLX Server", description: "Launch managed mlx_vlm.server (LFM3-VL-2B-MLX-4bit)." },
+		{ value: "stop", label: "Stop MLX Server", description: "Stop managed mlx_vlm.server and free Mac RAM." },
+		{ value: "restart", label: "Restart MLX Server", description: "Stop and freshly start managed mlx_vlm.server." },
+	];
+}

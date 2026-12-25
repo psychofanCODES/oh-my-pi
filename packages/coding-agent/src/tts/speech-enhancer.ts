@@ -23,9 +23,26 @@ import { roleCandidatePool } from "../config/model-roles";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import speechRewritePrompt from "../prompts/system/speech-rewrite.md" with { type: "text" };
+import nonCoderSpeechRewritePrompt from "../custom/speech-rewrite-noncoder.md" with { type: "text" };
+import {
+	clearLocalBackendFailure,
+	ensureLfmRunning,
+	isLocalBackendInCooldown,
+	markLocalBackendFailure,
+} from "../custom/lfm-daemon-client";
+import {
+	cfgCustomLfmAutoStart,
+	cfgCustomLfmBackend,
+	cfgCustomLfmIdleMinutes,
+	cfgCustomSpeechEnableThinking,
+	cfgCustomSpeechNonCoderPrompt,
+	cfgCustomSpeechTimeoutMs,
+} from "../custom/settings";
+import { stripThinkForSpeech } from "../custom/strip-think";
 import { journalCompletion, type ModelUsageLedger } from "../session/model-usage-journal";
 
 const SYSTEM_PROMPT = prompt.render(speechRewritePrompt);
+const NON_CODER_SYSTEM_PROMPT = prompt.render(nonCoderSpeechRewritePrompt);
 // Rewrite budget: a paragraph in, a spoken paragraph (usually shorter) out.
 // Always reserve enough room to survive backends that ignore `disableReasoning`
 // (e.g. Qwen3 via llama.cpp catalogued `reasoning: false` but still emitting
@@ -36,6 +53,14 @@ const ANSWER_MAX_TOKENS = 1536;
 const REWRITE_TIMEOUT_MS = 6000;
 /** Bound block characters sent to the model (huge diffs/code dumps get elided). */
 const MAX_BLOCK_CHARS = 4000;
+
+function isLoopbackProvider(model: { api: string; provider: string; baseUrl?: string }): boolean {
+	if (model.api === "local-inference" || model.provider === "local-mlx" || model.provider === "local-ollama") {
+		return true;
+	}
+	if (!model.baseUrl) return false;
+	return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(model.baseUrl);
+}
 
 /** Session-scoped dependencies; mirrors the auto-thinking classifier's deps. */
 export interface SpeechEnhancerDeps {
@@ -73,6 +98,24 @@ export class SpeechEnhancer {
 	 * the rewrite failed, timed out, or no model/key resolved; the caller then
 	 * falls back to mechanical normalization.
 	 */
+	/**
+	 * Whether the currently selected speech-rewrite backend is local (used by
+	 * the vocalizer to serialize concurrency to 1 and avoid piling up RAM).
+	 */
+	prefersLocalBackend(): boolean {
+		const { settings, registry } = this.#deps;
+		const backend = cfgCustomLfmBackend.get(settings);
+		const targetProvider = backend === "mlx" ? "local-mlx" : "local-ollama";
+		const pool = roleCandidatePool("tiny", settings, registry);
+		const preferred = pool.find(candidate => candidate.provider === targetProvider);
+		if (preferred) return true;
+		const model = resolveModelRoleValue("@tiny", pool, {
+			settings,
+			matchPreferences: getModelMatchPreferences(settings),
+		}).model;
+		return model ? isLoopbackProvider(model) : false;
+	}
+
 	async rewrite(block: string, signal?: AbortSignal): Promise<string | null> {
 		try {
 			const { settings, registry, sessionId } = this.#deps;
@@ -80,37 +123,57 @@ export class SpeechEnhancer {
 			// through tiny's alias to the smol priority chain — unlike bare role
 			// lookup, this resolves even with no roles configured.
 			const pool = roleCandidatePool("tiny", settings, registry);
-			const eligible = cfgOffline.get(settings)
-				? pool.filter(candidate => candidate.provider === this.#deps.getSessionProvider?.())
-				: pool;
-			const model = resolveModelRoleValue("@tiny", eligible, {
-				settings,
-				matchPreferences: getModelMatchPreferences(settings),
-			}).model;
-			if (!model || (cfgOffline.get(settings) && model.provider !== this.#deps.getSessionProvider?.())) return null;
+			const backend = cfgCustomLfmBackend.get(settings);
+			const preferredProvider = backend === "mlx" ? "local-mlx" : "local-ollama";
+			const offlineAllowed = (candidate: { provider: string; api: string; baseUrl?: string }) =>
+				!cfgOffline.get(settings) ||
+				candidate.provider === this.#deps.getSessionProvider?.() ||
+				candidate.provider === "local-mlx" ||
+				candidate.provider === "local-ollama";
+			const eligible = pool.filter(offlineAllowed);
+			const preferredLocal = eligible.find(candidate => candidate.provider === preferredProvider);
+			const model =
+				preferredLocal ??
+				resolveModelRoleValue("@tiny", eligible, {
+					settings,
+					matchPreferences: getModelMatchPreferences(settings),
+				}).model;
+			if (!model || !offlineAllowed(model)) return null;
+			const local = isLoopbackProvider(model);
+			if (local) {
+				if (isLocalBackendInCooldown(model.provider)) return null;
+				if (model.provider === "local-mlx" && cfgCustomLfmAutoStart.get(settings)) {
+					const ready = await ensureLfmRunning(cfgCustomLfmIdleMinutes.get(settings));
+					if (!ready) return null;
+				}
+			}
 			const apiKey = await registry.getApiKey(model, sessionId);
 			if (!apiKey) return null;
 			// Resolve metadata after getApiKey so the session-sticky credential is recorded first.
 			const metadata = this.#deps.metadataResolver?.(model.provider);
 			const bounded = boundBlock(block);
 			const journal = journalCompletion(this.#deps.usageLedger, { purpose: "speech-rewrite", role: "tiny" });
+			const systemPrompt = cfgCustomSpeechNonCoderPrompt.get(settings) ? NON_CODER_SYSTEM_PROMPT : SYSTEM_PROMPT;
+			const enableThinking = local && cfgCustomSpeechEnableThinking.get(settings);
+			const timeoutMs = local ? Math.max(REWRITE_TIMEOUT_MS, cfgCustomSpeechTimeoutMs.get(settings)) : REWRITE_TIMEOUT_MS;
+			const maxTokens = enableThinking ? Math.max(ANSWER_MAX_TOKENS, 1024) : ANSWER_MAX_TOKENS;
 			const response = await retryTransientCompletion(
 				async () => {
-					if (cfgOffline.get(settings) && model.provider !== this.#deps.getSessionProvider?.()) {
+					if (!offlineAllowed(model)) {
 						throw new Error("Speech rewrite provider no longer matches the active session provider.");
 					}
-					const timeout = AbortSignal.timeout(REWRITE_TIMEOUT_MS);
+					const timeout = AbortSignal.timeout(timeoutMs);
 					const attempt = await completeSimple(
 						model,
 						{
-							systemPrompt: [SYSTEM_PROMPT],
+							systemPrompt: [systemPrompt],
 							messages: [{ role: "user", content: bounded, timestamp: Date.now() }],
 						},
 						{
 							apiKey: registry.resolver(model, sessionId),
 							sessionId,
-							maxTokens: ANSWER_MAX_TOKENS,
-							disableReasoning: true,
+							maxTokens,
+							disableReasoning: !enableThinking,
 							metadata,
 							signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 							oneOff: true,
@@ -122,13 +185,17 @@ export class SpeechEnhancer {
 					if (model.api !== "local-inference" || attempt.stopReason === "stop") journal?.(attempt, bounded);
 					return attempt;
 				},
-				{ signal, provider: model.provider },
+				{ signal, provider: model.provider, ...(local ? { maxAttempts: 1 } : {}) },
 			);
 			if (response.stopReason === "error") {
+				if (local) markLocalBackendFailure(model.provider);
 				logger.debug("speech-enhancer: rewrite errored", { error: response.errorMessage });
 				return null;
 			}
-			return extractText(response.content);
+			if (local) clearLocalBackendFailure(model.provider);
+			const rawText = extractText(response.content);
+			// Local small models may emit <think> even with disableReasoning; return null (mechanical fallback), never "".
+			return local ? stripThinkForSpeech(rawText) : rawText;
 		} catch (error) {
 			if (!signal?.aborted) {
 				logger.debug("speech-enhancer: rewrite failed", {

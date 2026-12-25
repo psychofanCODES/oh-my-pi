@@ -14,6 +14,7 @@ import { providerSlotsModule } from "./provider-slots";
 import { sessionLeasesModule } from "./session-leases";
 import { speechModule } from "./speech";
 import { transcriptsModule } from "./transcripts";
+import { lfmDaemonModule } from "../../custom/lfm-daemon-module";
 
 export const DAEMON_MODULES: readonly DaemonModule[] = [
 	lspModule,
@@ -30,4 +31,5 @@ export const DAEMON_MODULES: readonly DaemonModule[] = [
 	perfModule,
 	judgmentModule,
 	sessionLeasesModule,
+	lfmDaemonModule,
 ];
