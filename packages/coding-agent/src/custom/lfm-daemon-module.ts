@@ -110,7 +110,13 @@ async function probeHealth(host: string, port: number, timeoutMs = 800): Promise
 		const response = await fetch(`http://${host}:${port}/health`, {
 			signal: AbortSignal.timeout(timeoutMs),
 		});
-		return response.ok;
+		if (!response.ok) return false;
+		// mlx_vlm.server returns HTTP 200 immediately while preloading weights with model_ready: false.
+		const body = (await response.json().catch(() => null)) as { model_ready?: boolean } | null;
+		if (body && typeof body.model_ready === "boolean") {
+			return body.model_ready;
+		}
+		return true;
 	} catch {
 		return false;
 	}

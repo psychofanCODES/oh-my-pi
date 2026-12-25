@@ -38,7 +38,12 @@ export function clearLocalBackendFailure(providerKey: string): void {
 async function probeUrl(url: string, timeoutMs = 450): Promise<boolean> {
 	try {
 		const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-		return res.ok;
+		if (!res.ok) return false;
+		if (url.endsWith("/health")) {
+			const body = (await res.json().catch(() => null)) as { model_ready?: boolean } | null;
+			if (body && typeof body.model_ready === "boolean") return body.model_ready;
+		}
+		return true;
 	} catch {
 		return false;
 	}
