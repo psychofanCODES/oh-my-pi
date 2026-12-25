@@ -79,6 +79,7 @@ interface SectionTerm {
 	collapsed?: boolean;
 	took?: number;
 	live?: boolean;
+	collapsible?: boolean;
 }
 
 interface ErrorTerm {
@@ -299,15 +300,16 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 		} else if (child.kind === "section" && role.startsWith("omp.thinking")) {
 			const term = termOf<SectionTerm>(child);
 			const body = child.children().find(c => c.kind === "md");
-			const collapsed =
-				term.collapsed ?? (cfgCustomThinkingCollapsedByDefault.get(settings) && term.live !== true);
-			const useCollapsible = cfgCustomThinkingCollapsedByDefault.get(settings) || term.collapsed !== undefined;
+			const isLive = term.live === true;
+			const useCollapsible = !isLive && (term.collapsible === true || cfgCustomThinkingCollapsedByDefault.get(settings));
+			const collapsed = useCollapsible && (term.collapsed ?? cfgCustomThinkingCollapsedByDefault.get(settings));
 			const pad = " ".repeat(terminalPaddingX());
-			const tookSuffix =
-				typeof term.took === "number" && term.took > 0 ? ` for ${Math.max(0, Math.round(term.took))}s` : "";
+			// `ThinkingPart.took` is in milliseconds; convert to whole seconds.
+			const tookSeconds = typeof term.took === "number" && term.took > 0 ? Math.max(0, Math.round(term.took / 1000)) : 0;
+			const tookSuffix = tookSeconds > 0 ? ` for ${tookSeconds}s` : "";
 			if (useCollapsible && body) {
 				const chevron = collapsed ? "▸" : "▾";
-				const headerLabel = term.live ? `${chevron} Thinking…` : `${chevron} Thought${tookSuffix}`;
+				const headerLabel = `${chevron} Thought${tookSuffix}`;
 				const headerText = cfgCustomThinkingPlainStyle.get(settings)
 					? theme.fg("muted", headerLabel)
 					: theme.fg("thinkingText", headerLabel);
@@ -324,7 +326,7 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			}
 			if (body) {
 				const frame = markdownRows(body, cx, true);
-				if (useCollapsible && collapsed && term.live !== true) {
+				if (useCollapsible && collapsed) {
 					const previewLines = Math.max(0, cfgCustomThinkingPreviewLines.get(settings));
 					const shown = previewLines > 0 ? frame.rows.slice(0, previewLines) : [];
 					if (shown.length > 0) rows.push(...shown);

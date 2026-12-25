@@ -117,6 +117,7 @@ export class SpeechEnhancer {
 	}
 
 	async rewrite(block: string, signal?: AbortSignal): Promise<string | null> {
+		let activeLocalProvider: string | undefined;
 		try {
 			const { settings, registry, sessionId } = this.#deps;
 			// `@tiny` expands a configured `modelRoles.tiny` and otherwise falls
@@ -141,9 +142,10 @@ export class SpeechEnhancer {
 			if (!model || !offlineAllowed(model)) return null;
 			const local = isLoopbackProvider(model);
 			if (local) {
+				activeLocalProvider = model.provider;
 				if (isLocalBackendInCooldown(model.provider)) return null;
 				if (model.provider === "local-mlx" && cfgCustomLfmAutoStart.get(settings)) {
-					const ready = await ensureLfmRunning(cfgCustomLfmIdleMinutes.get(settings));
+					const ready = await ensureLfmRunning(cfgCustomLfmIdleMinutes.get(settings), signal);
 					if (!ready) return null;
 				}
 			}
@@ -187,9 +189,12 @@ export class SpeechEnhancer {
 				},
 				{ signal, provider: model.provider, ...(local ? { maxAttempts: 1 } : {}) },
 			);
-			if (response.stopReason === "error") {
-				if (local) markLocalBackendFailure(model.provider);
-				logger.debug("speech-enhancer: rewrite errored", { error: response.errorMessage });
+			if (response.stopReason !== "stop") {
+				if (local && !signal?.aborted) markLocalBackendFailure(model.provider);
+				logger.debug("speech-enhancer: rewrite stopped unexpectedly", {
+					stopReason: response.stopReason,
+					error: response.errorMessage,
+				});
 				return null;
 			}
 			if (local) clearLocalBackendFailure(model.provider);
@@ -198,6 +203,7 @@ export class SpeechEnhancer {
 			return local ? stripThinkForSpeech(rawText) : rawText;
 		} catch (error) {
 			if (!signal?.aborted) {
+				if (activeLocalProvider) markLocalBackendFailure(activeLocalProvider);
 				logger.debug("speech-enhancer: rewrite failed", {
 					error: error instanceof Error ? error.message : String(error),
 				});

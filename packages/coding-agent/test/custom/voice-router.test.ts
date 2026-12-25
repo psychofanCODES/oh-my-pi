@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { isSafeVoiceStem } from "../../src/custom/custom-voices";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { discoverDropInVoiceNames, isSafeVoiceStem } from "../../src/custom/custom-voices";
 import { classifySpeechCategory } from "../../src/custom/voice-router";
 
 describe("classifySpeechCategory", () => {
@@ -30,5 +33,20 @@ describe("isSafeVoiceStem", () => {
 		expect(isSafeVoiceStem("../evil")).toBe(false);
 		expect(isSafeVoiceStem("dir/jarvis")).toBe(false);
 		expect(isSafeVoiceStem("")).toBe(false);
+	});
+});
+
+describe("discoverDropInVoiceNames", () => {
+	test("finds custom .safetensors voices and ignores built-in or unsafe stems", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-voice-test-"));
+		try {
+			fs.writeFileSync(path.join(dir, "jarvis.safetensors"), "");
+			fs.writeFileSync(path.join(dir, "delia.safetensors"), "");
+			fs.writeFileSync(path.join(dir, "bad name.safetensors"), "");
+			fs.writeFileSync(path.join(dir, "notes.txt"), "");
+			expect(discoverDropInVoiceNames([dir])).toEqual(["jarvis"]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

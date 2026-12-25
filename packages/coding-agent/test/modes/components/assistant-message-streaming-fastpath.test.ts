@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { cfgCustomThinkingCollapsedByDefault } from "../../../src/custom/settings";
 import { type Signal, signal } from "@oh-my-pi/pi-tui";
 import { createTestTerminal, type TestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
 import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
@@ -188,6 +189,8 @@ Average Latency: 1,240 ms
 	});
 
 	it("does not re-format an already-display thinking block (rawThinking set)", () => {
+		// Expand thinking so this test checks the full formatted block rather than the custom collapsed preview.
+		cfgCustomThinkingCollapsedByDefault.set(Settings.instance, false);
 		// A display message's `thinking` is already formatted (the original under `rawThinking`):
 		// the fenced content must not be stripped a second time.
 		const content = [

@@ -50,7 +50,17 @@ let activeModel = DEFAULT_LFM_MLX_MODEL;
 let activeIdleMinutes = DEFAULT_IDLE_MINUTES;
 let lastError: string | undefined;
 let idleTimer: NodeJS.Timeout | undefined;
-let startPromise: Promise<LfmDaemonStatus> | undefined;
+let lifecycleGen = 0;
+let opChain: Promise<unknown> = Promise.resolve();
+
+function serializeLifecycle<T>(fn: () => Promise<T>): Promise<T> {
+	const next = opChain.then(fn, fn);
+	opChain = next.then(
+		() => undefined,
+		() => undefined,
+	);
+	return next;
+}
 
 function defaultVenvDir(): string {
 	return process.env.OMP_LFM_MLX_VENV?.trim() || path.join(os.homedir(), ".omp", "mlx-lfm3-venv");
@@ -155,6 +165,7 @@ async function buildStatus(): Promise<LfmDaemonStatus> {
 }
 
 async function stopServer(reason: string): Promise<LfmDaemonStatus> {
+	lifecycleGen += 1;
 	if (idleTimer) {
 		clearTimeout(idleTimer);
 		idleTimer = undefined;
@@ -167,7 +178,10 @@ async function stopServer(reason: string): Promise<LfmDaemonStatus> {
 		try {
 			child.kill("SIGTERM");
 			const stopped = await Promise.race([child.exited.then(() => true), Bun.sleep(2500).then(() => false)]);
-			if (!stopped) child.kill("SIGKILL");
+			if (!stopped) {
+				child.kill("SIGKILL");
+				await Promise.race([child.exited.then(() => true), Bun.sleep(500).then(() => false)]);
+			}
 		} catch {
 			// Child already gone.
 		}
@@ -176,7 +190,7 @@ async function stopServer(reason: string): Promise<LfmDaemonStatus> {
 }
 
 async function startServer(context: ModuleContext, rawParams: unknown): Promise<LfmDaemonStatus> {
-	if (startPromise) return await startPromise;
+	const myGen = ++lifecycleGen;
 	const params = resolveStartParams(rawParams);
 	activeIdleMinutes = params.idleMinutes;
 
@@ -184,6 +198,7 @@ async function startServer(context: ModuleContext, rawParams: unknown): Promise<
 		resetIdleTimer();
 		return await buildStatus();
 	}
+	if (myGen !== lifecycleGen) return await buildStatus();
 
 	const pythonPath = path.join(params.venvDir, "bin", "python");
 	if (!fs.existsSync(pythonPath)) {
@@ -191,83 +206,81 @@ async function startServer(context: ModuleContext, rawParams: unknown): Promise<
 		return await buildStatus();
 	}
 
-	startPromise = (async () => {
-		lastError = undefined;
-		if (activeChild) await stopServer("restarting");
-		activeHost = params.host;
-		activePort = params.port;
-		activeModel = params.model;
-		activeIdleMinutes = params.idleMinutes;
+	lastError = undefined;
+	if (activeChild) {
+		await stopServer("restarting");
+		if (myGen + 1 !== lifecycleGen) return await buildStatus();
+	}
+	activeHost = params.host;
+	activePort = params.port;
+	activeModel = params.model;
+	activeIdleMinutes = params.idleMinutes;
 
-		// Reuse an already-healthy external server on the same host/port if present.
-		if (await probeHealth(activeHost, activePort, 500)) {
-			return await buildStatus();
-		}
-
-		const env: Record<string, string> = {
-			HOME: os.homedir(),
-			PATH: process.env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-			HF_HUB_OFFLINE: "0",
-			PYTHONUNBUFFERED: "1",
-		};
-		if (process.env.HF_HOME) env.HF_HOME = process.env.HF_HOME;
-
-		const child = context.spawn({
-			application: pythonPath,
-			args: [
-				"-m",
-				"mlx_vlm.server",
-				"--host",
-				activeHost,
-				"--port",
-				String(activePort),
-				"--model",
-				activeModel,
-				"--max-num-seqs",
-				"1",
-				"--log-level",
-				"WARNING",
-			],
-			env,
-			cwd: os.homedir(),
-		});
-
-		let stderrTail = "";
-		const decoder = new TextDecoder();
-		child.onStdout(() => {
-			// Discard routine stdout so the pipe never fills.
-		});
-		child.onStderr(chunk => {
-			stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000);
-		});
-
-		activeChild = child;
-		activeStartedAt = Date.now();
-		void child.exited.then(exit => {
-			if (activeChild === child) {
-				activeChild = undefined;
-				activeStartedAt = undefined;
-				if (idleTimer) {
-					clearTimeout(idleTimer);
-					idleTimer = undefined;
-				}
-				if (exit.exitCode && exit.exitCode !== 0) {
-					lastError = `mlx_vlm.server exited ${exit.exitCode}${stderrTail.trim() ? `: ${stderrTail.trim().slice(-240)}` : ""}`;
-				}
-			}
-		});
-
-		resetIdleTimer();
-		const healthy = await waitForHealth(activeHost, activePort, child);
-		if (!healthy && !lastError) {
-			lastError = `mlx_vlm.server did not pass /health on ${activeHost}:${activePort} within ${HEALTH_WAIT_TIMEOUT_MS / 1000}s`;
-		}
+	// Reuse an already-healthy external server on the same host/port if present.
+	if (await probeHealth(activeHost, activePort, 500)) {
 		return await buildStatus();
-	})().finally(() => {
-		startPromise = undefined;
+	}
+	if (myGen !== lifecycleGen && myGen + 1 !== lifecycleGen) return await buildStatus();
+
+	const env: Record<string, string> = {
+		HOME: os.homedir(),
+		PATH: process.env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+		HF_HUB_OFFLINE: "0",
+		PYTHONUNBUFFERED: "1",
+	};
+	if (process.env.HF_HOME) env.HF_HOME = process.env.HF_HOME;
+
+	const child = context.spawn({
+		application: pythonPath,
+		args: [
+			"-m",
+			"mlx_vlm.server",
+			"--host",
+			activeHost,
+			"--port",
+			String(activePort),
+			"--model",
+			activeModel,
+			"--max-num-seqs",
+			"1",
+			"--log-level",
+			"WARNING",
+		],
+		env,
+		cwd: os.homedir(),
 	});
 
-	return await startPromise;
+	let stderrTail = "";
+	const decoder = new TextDecoder();
+	child.onStdout(() => {
+		// Discard routine stdout so the pipe never fills.
+	});
+	child.onStderr(chunk => {
+		stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000);
+	});
+
+	activeChild = child;
+	activeStartedAt = Date.now();
+	void child.exited.then(exit => {
+		if (activeChild === child) {
+			activeChild = undefined;
+			activeStartedAt = undefined;
+			if (idleTimer) {
+				clearTimeout(idleTimer);
+				idleTimer = undefined;
+			}
+			if (exit.exitCode && exit.exitCode !== 0) {
+				lastError = `mlx_vlm.server exited ${exit.exitCode}${stderrTail.trim() ? `: ${stderrTail.trim().slice(-240)}` : ""}`;
+			}
+		}
+	});
+
+	resetIdleTimer();
+	const healthy = await waitForHealth(activeHost, activePort, child);
+	if (!healthy && !lastError) {
+		lastError = `mlx_vlm.server did not pass /health on ${activeHost}:${activePort} within ${HEALTH_WAIT_TIMEOUT_MS / 1000}s`;
+	}
+	return await buildStatus();
 }
 
 function noUnits(): never {
@@ -285,12 +298,14 @@ export const lfmDaemonModule: DaemonModule = {
 				if (activeChild) resetIdleTimer();
 				return await buildStatus();
 			case "start":
-				return await startServer(context, params);
+				return await serializeLifecycle(() => startServer(context, params));
 			case "stop":
-				return await stopServer("manual stop");
+				return await serializeLifecycle(() => stopServer("manual stop"));
 			case "restart":
-				await stopServer("manual restart");
-				return await startServer(context, params);
+				return await serializeLifecycle(async () => {
+					await stopServer("manual restart");
+					return await startServer(context, params);
+				});
 			case "touch":
 				resetIdleTimer();
 				return { ok: true };

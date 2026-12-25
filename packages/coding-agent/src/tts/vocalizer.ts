@@ -280,10 +280,14 @@ export class Vocalizer {
 	 * message, turn errors): stream it in and immediately close the input. No-op when disabled.
 	 */
 	speak(text: string, options?: { category?: SpeechCategory }): void {
+		const prev = this.#pendingCategory;
 		if (options?.category) this.#pendingCategory = options.category;
-		this.pushDelta(text);
-		this.flush();
-		this.#pendingCategory = undefined;
+		try {
+			this.pushDelta(text);
+			this.flush();
+		} finally {
+			this.#pendingCategory = prev;
+		}
 	}
 
 	/** Explicit category hint applied only during the current `speak()` call. */

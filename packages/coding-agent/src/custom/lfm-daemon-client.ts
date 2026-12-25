@@ -59,12 +59,17 @@ async function callDaemon(method: "status" | "start" | "stop" | "restart" | "tou
 	}
 }
 
+function resolveMlxPort(): number {
+	const raw = Number(process.env.OMP_LFM_MLX_PORT);
+	return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : DEFAULT_LFM_MLX_PORT;
+}
+
 function fallbackMlxStatus(healthy: boolean): LfmDaemonStatus {
 	return {
 		running: healthy,
 		healthy,
 		host: DEFAULT_LFM_MLX_HOST,
-		port: DEFAULT_LFM_MLX_PORT,
+		port: resolveMlxPort(),
 		model: "LiquidAI/LFM3-VL-2B-MLX-4bit",
 		idleMinutes: 15,
 		lowPowerMode: null,
@@ -72,8 +77,11 @@ function fallbackMlxStatus(healthy: boolean): LfmDaemonStatus {
 }
 
 export async function getLfmStatus(): Promise<LfmCombinedStatus> {
+	const port = resolveMlxPort();
 	const [mlx, ollamaReachable] = await Promise.all([
-		callDaemon("status").then(async status => status ?? fallbackMlxStatus(await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${DEFAULT_LFM_MLX_PORT}/health`))),
+		callDaemon("status").then(
+			async status => status ?? fallbackMlxStatus(await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${port}/health`)),
+		),
 		probeUrl(OLLAMA_URL),
 	]);
 	return { mlx, ollamaReachable };
@@ -95,21 +103,30 @@ export async function restartLfmDaemon(idleMinutes = 15): Promise<LfmDaemonStatu
 	return status;
 }
 
-export async function ensureLfmRunning(idleMinutes = 15): Promise<boolean> {
-	if (isLocalBackendInCooldown("local-mlx")) return false;
-	const alreadyUp = await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${DEFAULT_LFM_MLX_PORT}/health`, 350);
+export async function ensureLfmRunning(idleMinutes = 15, signal?: AbortSignal): Promise<boolean> {
+	if (signal?.aborted || isLocalBackendInCooldown("local-mlx")) return false;
+	const port = resolveMlxPort();
+	const alreadyUp = await probeUrl(`http://${DEFAULT_LFM_MLX_HOST}:${port}/health`, 350);
 	if (alreadyUp) {
 		void callDaemon("touch");
 		clearLocalBackendFailure("local-mlx");
 		return true;
 	}
-	const status = await startLfmDaemon(idleMinutes);
-	if (!status.healthy) {
-		markLocalBackendFailure("local-mlx");
-		return false;
-	}
-	clearLocalBackendFailure("local-mlx");
-	return true;
+	if (signal?.aborted) return false;
+	// Fire startup in the background without holding speech slots hostage for up to 45s.
+	const warm = startLfmDaemon(idleMinutes).then(st => {
+		if (st.healthy) clearLocalBackendFailure("local-mlx");
+		else markLocalBackendFailure("local-mlx");
+		return st.healthy;
+	});
+	const raceTimeout = Bun.sleep(1500).then(() => false);
+	const abortRace = signal
+		? new Promise<boolean>(resolve => {
+				if (signal.aborted) resolve(false);
+				else signal.addEventListener("abort", () => resolve(false), { once: true });
+			})
+		: new Promise<boolean>(() => {});
+	return await Promise.race([warm, raceTimeout, abortRace]);
 }
 
 export function formatMlxStatusLine(status: LfmCombinedStatus): string {

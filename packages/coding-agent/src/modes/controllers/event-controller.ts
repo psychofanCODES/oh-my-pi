@@ -2710,6 +2710,8 @@ export class EventController {
 				// Esc / Ctrl+C / interrupt: stop speaking now and drop the trailing partial.
 				vocalizer.clear();
 			} else if (event.message.stopReason === "error" && event.message.errorMessage) {
+				// Flush any prior partial prose before alerting so error text doesn't splice onto it.
+				vocalizer.flush();
 				vocalizer.speak(`Error: ${event.message.errorMessage}`, { category: "alert" });
 			} else {
 				const mode = cfgSpeechMode.get(settings);

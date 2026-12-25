@@ -414,6 +414,11 @@ import {
 import { cfgTaskShowResolvedModelBadge, cfgWorktreeOnExit, cfgWorktreeOnStart } from "../task/settings";
 import { cfgMcpRenderMarkdownResults } from "../mcp/settings";
 import {
+	cfgCustomThinkingCollapsedByDefault,
+	cfgCustomThinkingPlainStyle,
+	cfgCustomThinkingPreviewLines,
+} from "../custom/settings";
+import {
 	cfgDefaultThinkingLevel,
 	cfgExpandThinkingBlocks,
 	cfgHideThinkingBlock,
@@ -584,6 +589,9 @@ const cfgLiveUiSettings = combine({
 	hideThinkingBlock: cfgHideThinkingBlock,
 	proseOnlyThinking: cfgProseOnlyThinking,
 	expandThinkingBlocks: cfgExpandThinkingBlocks,
+	"custom.thinking.plainStyle": cfgCustomThinkingPlainStyle,
+	"custom.thinking.collapsedByDefault": cfgCustomThinkingCollapsedByDefault,
+	"custom.thinking.previewLines": cfgCustomThinkingPreviewLines,
 	"display.advisorCollapsedLines": cfgDisplayAdvisorCollapsedLines,
 	"display.cacheMissMarker": cfgDisplayCacheMissMarker,
 	"display.collapseCompacted": cfgDisplayCollapseCompacted,
@@ -3975,9 +3983,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		) {
 			rebuildChat = true;
 		}
-		if (
-			any(
-				"tui.colorfulMarkdown",
+		if (any("custom.thinking.plainStyle", "custom.thinking.collapsedByDefault", "custom.thinking.previewLines")) {
+			rebuildChat = true;
+		}
+		if (any("tui.colorfulMarkdown",
 				"tui.showLinkUrl",
 				"tui.renderMermaid",
 				"tui.codeFrame",
