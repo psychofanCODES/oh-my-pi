@@ -35,6 +35,8 @@
  */
 import type { AssistantMessage, ImageContent, ThinkingContent } from "@oh-my-pi/pi-ai";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
+import { settings } from "../../../config/settings";
+import { cfgCustomThinkingCollapsedByDefault } from "../../../custom/settings";
 import {
 	computed,
 	effect,
@@ -487,7 +489,8 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				termChips: shown?.termChips,
 				live: thinkingLive,
 				stream: streaming,
-				collapsed: toggles.get(first) ?? (!thinkingLive && !expand),
+				collapsed:
+					toggles.get(first) ?? (!thinkingLive && (!expand || cfgCustomThinkingCollapsedByDefault.get(settings))),
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,
@@ -728,6 +731,20 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			}}
 			term={() => ({ thinkingDots: thinkingDots() })}
 			onAction={(act, event) => {
+				if (act.startsWith("toggle-thinking:")) {
+					const rawKey = act.slice("toggle-thinking:".length);
+					if (rawKey.startsWith("k")) {
+						const index = Number(rawKey.slice(1));
+						if (Number.isInteger(index)) {
+							const part = parts().get(rawKey);
+							const currentCollapsed = part?.kind === "thinking" ? part.collapsed : true;
+							const next = new Map(toggled());
+							next.set(index, !currentCollapsed);
+							toggled.set(next);
+						}
+					}
+					return;
+				}
 				if (act === "fleet.thread") {
 					// A mention chip in the prose: open that item.
 					if (event.value) model.fleet?.openMention(event.value);
@@ -1059,7 +1076,12 @@ function ReplyPart(props: {
 					const took = thinking()?.took;
 					return took === undefined ? undefined : Math.max(0, Math.round(took));
 				}}
-				term={() => ({ spaceAfter: thinking()?.spaceAfter })}
+				term={() => ({
+					spaceAfter: thinking()?.spaceAfter,
+					collapsed: thinking()?.collapsed ?? true,
+					took: thinking()?.took,
+					live: live(),
+				})}
 			>
 				{() =>
 					live() ? (

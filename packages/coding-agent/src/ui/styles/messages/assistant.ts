@@ -42,6 +42,12 @@ import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
 import type { RichTextTermChip } from "../../../atoms";
+import { settings } from "../../../config/settings";
+import {
+	cfgCustomThinkingCollapsedByDefault,
+	cfgCustomThinkingPlainStyle,
+	cfgCustomThinkingPreviewLines,
+} from "../../../custom/settings";
 import { providerDisplayText } from "../../transcript/provider-text";
 import { terminalPaddingX } from "../terminal-padding";
 import { expandKeyLabel } from "../../keys/hints";
@@ -70,6 +76,9 @@ interface ProseTerm {
 
 interface SectionTerm {
 	spaceAfter?: boolean;
+	collapsed?: boolean;
+	took?: number;
+	live?: boolean;
 }
 
 interface ErrorTerm {
@@ -134,8 +143,11 @@ function markdownRows(child: MarkdownNode, cx: PaintContext, thinking: boolean):
 	const text = term.source ?? props.text ?? "";
 	const source = term.chips?.length ? paintRichTextChips(theme, text, term.chips, hyperlinks) : text;
 	const paddingX = terminalPaddingX();
+	const plainThinking = cfgCustomThinkingPlainStyle.get(settings);
 	const textStyle = thinking
-		? "thinkingText em"
+		? plainThinking
+			? "muted"
+			: "thinkingText em"
 		: theme.has("assistantMessageText")
 			? "assistantMessageText"
 			: undefined;
@@ -287,10 +299,54 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 		} else if (child.kind === "section" && role.startsWith("omp.thinking")) {
 			const term = termOf<SectionTerm>(child);
 			const body = child.children().find(c => c.kind === "md");
+			const collapsed =
+				term.collapsed ?? (cfgCustomThinkingCollapsedByDefault.get(settings) && term.live !== true);
+			const useCollapsible = cfgCustomThinkingCollapsedByDefault.get(settings) || term.collapsed !== undefined;
+			const pad = " ".repeat(terminalPaddingX());
+			const tookSuffix =
+				typeof term.took === "number" && term.took > 0 ? ` for ${Math.max(0, Math.round(term.took))}s` : "";
+			if (useCollapsible && body) {
+				const chevron = collapsed ? "▸" : "▾";
+				const headerLabel = term.live ? `${chevron} Thinking…` : `${chevron} Thought${tookSuffix}`;
+				const headerText = cfgCustomThinkingPlainStyle.get(settings)
+					? theme.fg("muted", headerLabel)
+					: theme.fg("thinkingText", headerLabel);
+				hits.push({
+					row: rows.length,
+					col: 0,
+					width: cx.width,
+					height: 1,
+					node,
+					act: `toggle-thinking:${key}`,
+				});
+				rows.push(`${pad}${headerText}`);
+				rendered = true;
+			}
 			if (body) {
 				const frame = markdownRows(body, cx, true);
-				streamed(frame, propsOf<{ stream: boolean }>(body).stream === true);
-				rendered ||= frame.rows.length > 0;
+				if (useCollapsible && collapsed && term.live !== true) {
+					const previewLines = Math.max(0, cfgCustomThinkingPreviewLines.get(settings));
+					const shown = previewLines > 0 ? frame.rows.slice(0, previewLines) : [];
+					if (shown.length > 0) rows.push(...shown);
+					const hiddenCount = frame.rows.length - shown.length;
+					if (hiddenCount > 0) {
+						hits.push({
+							row: rows.length,
+							col: 0,
+							width: cx.width,
+							height: 1,
+							node,
+							act: `toggle-thinking:${key}`,
+						});
+						rows.push(
+							`${pad}${theme.fg("dim", `… +${hiddenCount} more ${hiddenCount === 1 ? "line" : "lines"} (click to expand)`)}`,
+						);
+					}
+					rendered = true;
+				} else {
+					streamed(frame, propsOf<{ stream: boolean }>(body).stream === true);
+					rendered ||= frame.rows.length > 0;
+				}
 			}
 			if (term.spaceAfter) rows.push("");
 		} else if (role === "omp.thinking.extension") {
