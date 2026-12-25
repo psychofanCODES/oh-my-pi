@@ -41,6 +41,7 @@ export const MENTION_SCOPES: readonly MentionScopeDef[] = [
 	defineScope("integrations", "Integrations", "link", "int"),
 	defineScope("ssh", "SSH", "host", "ssh"),
 	defineScope("secrets", "Secrets", "lock", "s"),
+	defineScope("agents", "Agents", "bot", "a"),
 ];
 
 const BY_ID = new Map<string, MentionScopeDef>();

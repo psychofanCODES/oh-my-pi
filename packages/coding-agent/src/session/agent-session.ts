@@ -381,6 +381,8 @@ import type { EditModeSetting } from "../edit/settings";
 import { getEditStore } from "../edit/store";
 import { resolveFileDisplayMode } from "../utils/file-display-mode";
 import { extractFileMentions, generateFileMentionMessages } from "../utils/file-mentions";
+import { buildSubagentMentionMessage, extractSubagentMentions } from "../custom/subagent-mentions";
+import { cfgCustomSubagentsAtMention } from "../custom/settings";
 import { normalizeModelContextImages } from "../utils/image-loading";
 import { TokenRateMeter } from "../utils/token-rate";
 import { resumeCommand } from "../utils/resume-command";
@@ -12529,6 +12531,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				// Attached-file images follow images.noAutoResize for the WebP pass too; other payloads keep the cap.
 				for (const fileMentionMessage of fileMentionMessages) {
 					messages.push(await this.#normalizeAgentMessageImages(fileMentionMessage, autoResizeImages));
+				}
+			}
+
+			// Delegate @a:<subagent> mentions to task(agent: "<name>").
+			if (cfgCustomSubagentsAtMention.get(this.settings)) {
+				const taggedAgents = extractSubagentMentions(expandedText);
+				if (taggedAgents.length > 0) {
+					messages.push(buildSubagentMentionMessage(taggedAgents));
 				}
 			}
 

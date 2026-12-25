@@ -178,8 +178,9 @@ export function extractFileMentions(text: string): string[] {
 
 		const quoted = match[1] !== undefined || match[2] !== undefined;
 		const body = quoted ? rawPath.trim() : rawPath.replace(LEADING_PUNCTUATION_REGEX, "");
-		// Check before stripping trailing punctuation, which would turn a bare `@s:` into `@s`.
-		if (splitMentionNamespace(body).namespace === "s") continue;
+		// Check before stripping trailing punctuation, which would turn a bare `@s:` or `@a:` into `@s`/`@a`.
+		const ns = splitMentionNamespace(body).namespace;
+		if (ns === "s" || ns === "a") continue;
 		const cleaned = quoted ? body : body.replace(TRAILING_PUNCTUATION_REGEX, "").trim();
 		if (cleaned) mentions.add(cleaned);
 	}

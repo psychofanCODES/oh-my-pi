@@ -41,6 +41,7 @@ const NAMESPACE_DETAILS: Readonly<Record<MentionNamespace, string>> = {
 	int: "Tag an MCP resource, or bring in computer use or the browser",
 	ssh: "Tag an SSH host",
 	s: "Tag a saved secret",
+	a: "Tag a subagent to delegate work (e.g. @a:tiny)",
 };
 
 /** Universal right-aligned fact columns shared by all mention categories in Tern. */

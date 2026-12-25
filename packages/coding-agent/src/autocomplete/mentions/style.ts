@@ -21,6 +21,7 @@ export const MENTION_STYLES: Readonly<Record<MentionCategoryId, MentionCategoryS
 	integrations: { symbol: "mention.integration", color: "syntaxType" },
 	ssh: { symbol: "mention.ssh", color: "mdLink" },
 	secrets: { symbol: "mention.secret", color: "warning" },
+	agents: { symbol: "mention.session", color: "accent" },
 };
 
 const BY_ID = new Map<string, MentionCategoryStyle>();

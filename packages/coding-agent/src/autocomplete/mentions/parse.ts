@@ -23,6 +23,7 @@ export const MENTION_NAMESPACES = {
 	int: { category: "integrations" },
 	ssh: { category: "ssh" },
 	s: { category: "secrets" },
+	a: { category: "agents" },
 } as const satisfies Readonly<Record<string, MentionNamespaceRule>>;
 
 export type MentionNamespace = keyof typeof MENTION_NAMESPACES;

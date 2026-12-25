@@ -17,6 +17,7 @@ import { ModelsMentionSource, type ModelsMentionHost } from "./sources/models";
 import { SecretsMentionSource, type SecretsMentionHost } from "./sources/secrets";
 import { SshMentionSource } from "./sources/ssh";
 import { GitRefsMentionPart } from "./sources/vcs";
+import { SubagentMentionSource } from "../../custom/subagent-mentions";
 import {
 	bestMatchTier,
 	MATCH_TIER,
@@ -104,6 +105,7 @@ export class UnifiedMentionEngine {
 			gitSource,
 			new IntegrationsMentionSource(),
 			new SshMentionSource({ getCwd: options.getBasePath }),
+			new SubagentMentionSource({ getCwd: options.getBasePath }),
 		);
 		if (options.secrets) {
 			this.#secretsSource = new SecretsMentionSource(options.secrets);
