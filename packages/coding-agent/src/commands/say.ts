@@ -15,7 +15,6 @@ import { sayHelp as commandHelp } from "../cli/command-help";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage } from "../sdk";
-import { TTS_LOCAL_VOICE_VALUES } from "../tts/models";
 import { SpeakableStream } from "../tts/speakable";
 import { StreamingAudioPlayer } from "../tts/streaming-player";
 import { shutdownTtsClient, ttsClient } from "../tts/tts-client";
@@ -31,7 +30,7 @@ export default class Say extends Command {
 	};
 
 	static flags = {
-		voice: Flags.string({ description: "Voice id", options: TTS_LOCAL_VOICE_VALUES }),
+		voice: Flags.string({ description: "Voice id (built-in or drop-in custom voice name)" }),
 		speed: Flags.string({ description: "Speaking rate, 0.8–1.3 (1 = normal; default: tts.localSpeed)" }),
 		model: Flags.string({ description: "Local TTS model key" }),
 		file: Flags.string({ char: "f", description: "Read the text to speak from this file" }),

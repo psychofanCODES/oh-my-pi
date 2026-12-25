@@ -55,6 +55,8 @@ import { BlockAccumulator, type SpeechEnhancer } from "./speech-enhancer";
 import { createStreamingPlayer, DUCK_GAIN } from "./streaming-player";
 import { type TtsStreamHandle, ttsClient } from "./tts-client";
 
+import { resolveDynamicVoice, type SpeechCategory } from "../custom/voice-router";
+import { cfgCustomSpeechVoice } from "../custom/settings";
 import { cfgSpeechCloud, cfgSpeechEnabled, cfgSpeechEnhanced, cfgSpeechSpeed, cfgSpeechVoice } from "./settings";
 
 /** Quiet time on the delta stream before the buffered partial is spoken. */
@@ -275,12 +277,17 @@ export class Vocalizer {
 
 	/**
 	 * Speak a complete piece of text in one shot (ask questions, yield-mode final
-	 * message): stream it in and immediately close the input. No-op when disabled.
+	 * message, turn errors): stream it in and immediately close the input. No-op when disabled.
 	 */
-	speak(text: string): void {
+	speak(text: string, options?: { category?: SpeechCategory }): void {
+		if (options?.category) this.#pendingCategory = options.category;
 		this.pushDelta(text);
 		this.flush();
+		this.#pendingCategory = undefined;
 	}
+
+	/** Explicit category hint applied only during the current `speak()` call. */
+	#pendingCategory: SpeechCategory | undefined;
 
 	/**
 	 * Interrupt and drop every utterance, killing in-flight playback, synthesis,
@@ -372,6 +379,7 @@ export class Vocalizer {
 	#dispatchPending(utterance: EnhancedUtterance): void {
 		if (utterance.pending.length === 0) return;
 		const block = utterance.pending.join("\n\n");
+		const category = this.#pendingCategory;
 		utterance.pending = [];
 		utterance.pendingChars = 0;
 		utterance.dispatchedFirst = true;
@@ -387,7 +395,11 @@ export class Vocalizer {
 			const segments = utterance.speakable.push(spoken.endsWith("\n") ? spoken : `${spoken}\n`);
 			if (segments.length === 0) return;
 			if (!utterance.handle) utterance.handle = this.#openSession(utterance.abort);
-			for (const segment of segments) utterance.handle.push(segment);
+			const speechSettings = this.#modelSource?.settings ?? settings;
+			const defaultVoice =
+				cfgCustomSpeechVoice.get(speechSettings).trim() || cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+			const blockVoice = resolveDynamicVoice(spoken, speechSettings, defaultVoice, category);
+			for (const segment of segments) utterance.handle.push(segment, blockVoice);
 		});
 	}
 
@@ -434,7 +446,13 @@ export class Vocalizer {
 			this.#liveAborts.add(abort);
 			this.#handle = this.#openSession(abort);
 		}
-		for (const segment of segments) this.#handle.push(segment);
+		const speechSettings = this.#modelSource?.settings ?? settings;
+		const defaultVoice =
+			cfgCustomSpeechVoice.get(speechSettings).trim() || cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+		for (const segment of segments) {
+			const voice = resolveDynamicVoice(segment, speechSettings, defaultVoice, this.#pendingCategory);
+			this.#handle.push(segment, voice);
+		}
 	}
 
 	/**
@@ -444,7 +462,8 @@ export class Vocalizer {
 	#openSession(abort: AbortController): TtsStreamHandle {
 		const source = this.#modelSource;
 		const sessionSettings = source?.settings ?? settings;
-		const voice = cfgSpeechVoice.get(sessionSettings) || DEFAULT_TTS_VOICE;
+		const voice =
+			cfgCustomSpeechVoice.get(sessionSettings).trim() || cfgSpeechVoice.get(sessionSettings) || DEFAULT_TTS_VOICE;
 		const speed = cfgSpeechSpeed.get(sessionSettings);
 		const now = Date.now();
 		const chain = source

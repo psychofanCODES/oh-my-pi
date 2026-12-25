@@ -48,7 +48,7 @@ export interface TtsAudioChunk {
  * ready, then completes once the worker finishes draining the closed input.
  */
 export interface TtsStreamHandle {
-	push(text: string): void;
+	push(text: string, voice?: string): void;
 	end(): void;
 	chunks: AsyncIterableIterator<TtsAudioChunk>;
 }
@@ -229,8 +229,8 @@ export class TtsClient {
 		worker.send(start);
 
 		return {
-			push: (text: string) => {
-				if (!closed && !ended) worker.send({ type: "stream-push", id, text });
+			push: (text: string, voice?: string) => {
+				if (!closed && !ended) worker.send({ type: "stream-push", id, text, ...(voice ? { voice } : {}) });
 			},
 			end: () => {
 				if (closed || ended) return;

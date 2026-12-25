@@ -108,7 +108,7 @@ export function createCloudSpeechStream(options: CloudSpeechStreamOptions): TtsS
 	};
 
 	return {
-		push(text: string): void {
+		push(text: string, _voice?: string): void {
 			if (signal.aborted || active >= chain.length) return;
 			const segmentIndex = index++;
 			tail = tail.then(async () => {

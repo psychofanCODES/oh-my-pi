@@ -31,7 +31,7 @@ export type TtsWorkerInbound =
 	// worker emits an `audio-chunk` per segment and a final `stream-done` only for
 	// non-cancelled sessions.
 	| { type: "stream-start"; id: string; modelKey: TtsLocalModelKey; voice?: string; speed?: number }
-	| { type: "stream-push"; id: string; text: string }
+	| { type: "stream-push"; id: string; text: string; voice?: string }
 	| { type: "stream-end"; id: string }
 	| { type: "stream-cancel"; id: string };
 

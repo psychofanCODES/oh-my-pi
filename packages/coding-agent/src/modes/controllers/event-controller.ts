@@ -2709,6 +2709,8 @@ export class EventController {
 			if (event.message.stopReason === "aborted") {
 				// Esc / Ctrl+C / interrupt: stop speaking now and drop the trailing partial.
 				vocalizer.clear();
+			} else if (event.message.stopReason === "error" && event.message.errorMessage) {
+				vocalizer.speak(`Error: ${event.message.errorMessage}`, { category: "alert" });
 			} else {
 				const mode = cfgSpeechMode.get(settings);
 				// Speak the last partial sentence of a completed message; yield mode

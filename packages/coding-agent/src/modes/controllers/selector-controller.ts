@@ -44,7 +44,15 @@ import {
 	startLfmDaemon,
 	stopLfmDaemon,
 } from "../../custom/lfm-daemon-client";
-import { cfgCustomLfmDaemonAction, cfgCustomLfmIdleMinutes } from "../../custom/settings";
+import { buildVoiceRuntimeOptions } from "../../custom/custom-voices";
+import {
+	cfgCustomLfmDaemonAction,
+	cfgCustomLfmIdleMinutes,
+	cfgCustomSpeechVoice,
+	cfgCustomSpeechVoiceAlert,
+	cfgCustomSpeechVoiceExplain,
+	cfgCustomSpeechVoiceNotify,
+} from "../../custom/settings";
 import { createSettingsHost } from "../../config/settings-ui";
 import { createPluginSettingsHost } from "../../extensibility/plugins/settings-host";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -549,6 +557,10 @@ export class SelectorController {
 								runtimeOptions: new Map([
 									[cfgTodoBackend.id, this.#todoBackendOptions()],
 									[cfgCustomLfmDaemonAction.id, buildDaemonActionOptions(lfmStatus)],
+									[cfgCustomSpeechVoice.id, buildVoiceRuntimeOptions(true)],
+									[cfgCustomSpeechVoiceNotify.id, buildVoiceRuntimeOptions(false)],
+									[cfgCustomSpeechVoiceExplain.id, buildVoiceRuntimeOptions(false)],
+									[cfgCustomSpeechVoiceAlert.id, buildVoiceRuntimeOptions(false)],
 									...liveDeviceSettingOptions(),
 								]),
 								providers: [

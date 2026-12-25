@@ -9,6 +9,7 @@ import {
 	ttsDurationDelta,
 } from "./models";
 import { runFramedStdioWorker } from "../daemon/modules/speech-frames";
+import { hasVoiceFileInDir } from "../custom/custom-voices";
 import type { TtsTransport, TtsWorkerInbound, TtsWorkerOutbound } from "./tts-protocol";
 
 const TTS_TASK = "text-to-speech";
@@ -25,7 +26,14 @@ const BATCH_CHARS = 400;
 const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/;
 
 const models = new Map<TtsLocalModelKey, Promise<PhononTts>>();
+const modelDirs = new Map<TtsLocalModelKey, string>();
+const attemptedVoiceReloads = new Set<string>();
 let synthesizeQueue = Promise.resolve();
+
+interface QueuedSegment {
+	text: string;
+	voice?: string;
+}
 
 /** Per-request native options: a voice the model ships and the conditioner value for the rate. */
 interface SpeechRequest {
@@ -45,7 +53,7 @@ interface StreamSession {
 	voice: string | undefined;
 	speed: number | undefined;
 	/** Speakable segments awaiting synthesis, in arrival order. */
-	queue: string[];
+	queue: QueuedSegment[];
 	/** Resolves the run loop's idle wait when a push/end/cancel arrives. */
 	wake: (() => void) | null;
 	ended: boolean;
@@ -88,7 +96,10 @@ function loadModel(modelKey: TtsLocalModelKey, transport: TtsTransport, requestI
 			},
 		}),
 	)
-		.then(dir => PhononTts.load(dir))
+		.then(dir => {
+			modelDirs.set(modelKey, dir);
+			return PhononTts.load(dir);
+		})
 		.then(
 			model => {
 				sendLog(transport, "debug", "tts: local model loaded", {
@@ -136,10 +147,14 @@ async function handleQueuedRequest(
 			transport.send({ type: "downloaded", id: request.id });
 			return;
 		}
-		const options = speechRequest(request.modelKey, request.voice, request.speed);
-		const model = await loadModel(request.modelKey, transport, request.id);
-		const pcm = await model.synthesize(request.text, options);
-		transport.send({ type: "audio", id: request.id, pcm, sampleRate: model.sampleRate });
+		const baseOptions = speechRequest(request.modelKey, request.voice, request.speed);
+		const initialModel = await loadModel(request.modelKey, transport, request.id);
+		const resolved = await resolveLiveVoice(request.modelKey, initialModel, request.voice, transport, request.id);
+		const pcm = await resolved.model.synthesize(request.text, {
+			voice: resolved.voice,
+			durationDelta: baseOptions.durationDelta,
+		});
+		transport.send({ type: "audio", id: request.id, pcm, sampleRate: resolved.model.sampleRate });
 	} catch (error) {
 		transport.send({ type: "error", id: request.id, error: errorText(error) });
 	}
@@ -152,12 +167,55 @@ async function handleQueuedRequest(
  * (a list item or heading cut at a newline) gets a full stop, so the boundary
  * is still spoken as one.
  */
-function takeBatch(queue: string[], first: string, spoke: boolean): string {
-	let batch = first;
-	while (spoke && queue.length > 0 && batch.length + queue[0]!.length < BATCH_CHARS) {
-		batch = `${SENTENCE_END_RE.test(batch) ? batch : `${batch}.`} ${queue.shift()}`;
+/**
+ * Resolve a requested voice against the live loaded `PhononTts` instance,
+ * hot-reloading the model once if a new drop-in `<dir>/voices/<voice>.safetensors`
+ * file appeared on disk after the worker started.
+ */
+async function resolveLiveVoice(
+	modelKey: TtsLocalModelKey,
+	initialModel: PhononTts,
+	requestedVoice: string | undefined,
+	transport: TtsTransport,
+	requestId: string,
+): Promise<{ model: PhononTts; voice: string }> {
+	let model = initialModel;
+	if (requestedVoice && !model.voices.includes(requestedVoice)) {
+		const dir = modelDirs.get(modelKey);
+		const reloadKey = `${modelKey}:${requestedVoice}`;
+		if (dir && hasVoiceFileInDir(dir, requestedVoice) && !attemptedVoiceReloads.has(reloadKey)) {
+			attemptedVoiceReloads.add(reloadKey);
+			sendLog(transport, "debug", "tts: reloading model for drop-in custom voice", {
+				modelKey,
+				voice: requestedVoice,
+			});
+			models.delete(modelKey);
+			model = await loadModel(modelKey, transport, requestId);
+		}
 	}
-	return batch;
+	if (requestedVoice && model.voices.includes(requestedVoice)) {
+		return { model, voice: requestedVoice };
+	}
+	return { model, voice: resolveTtsVoice(modelKey, requestedVoice) };
+}
+
+function takeBatch(
+	queue: QueuedSegment[],
+	first: QueuedSegment,
+	spoke: boolean,
+	defaultVoice: string | undefined,
+): { text: string; voice: string | undefined } {
+	const batchVoice = first.voice ?? defaultVoice;
+	let batch = first.text;
+	while (
+		spoke &&
+		queue.length > 0 &&
+		(queue[0]!.voice ?? defaultVoice) === batchVoice &&
+		batch.length + queue[0]!.text.length < BATCH_CHARS
+	) {
+		batch = `${SENTENCE_END_RE.test(batch) ? batch : `${batch}.`} ${queue.shift()!.text}`;
+	}
+	return { text: batch, voice: batchVoice };
 }
 
 /**
@@ -170,8 +228,8 @@ function takeBatch(queue: string[], first: string, spoke: boolean): string {
 async function runStreamSession(transport: TtsTransport, id: string, session: StreamSession): Promise<void> {
 	try {
 		if (session.cancelled) return;
-		const options = speechRequest(session.modelKey, session.voice, session.speed);
-		const model = await loadModel(session.modelKey, transport, id);
+		const baseOptions = speechRequest(session.modelKey, session.voice, session.speed);
+		let model = await loadModel(session.modelKey, transport, id);
 		if (session.cancelled) return;
 		let index = 0;
 		while (!session.cancelled) {
@@ -188,8 +246,13 @@ async function runStreamSession(transport: TtsTransport, id: string, session: St
 				await promise;
 				continue;
 			}
-			const text = takeBatch(session.queue, segment, index > 0);
-			const pcm = await model.synthesize(text, options);
+			const batch = takeBatch(session.queue, segment, index > 0, session.voice);
+			const resolved = await resolveLiveVoice(session.modelKey, model, batch.voice, transport, id);
+			model = resolved.model;
+			const pcm = await model.synthesize(batch.text, {
+				voice: resolved.voice,
+				durationDelta: baseOptions.durationDelta,
+			});
 			if (session.cancelled) break;
 			if (pcm.length === 0) continue;
 			// Drain each chunk before the next segment so playback starts on the
@@ -198,7 +261,7 @@ async function runStreamSession(transport: TtsTransport, id: string, session: St
 				type: "audio-chunk",
 				id,
 				index: index++,
-				text,
+				text: batch.text,
 				pcm,
 				sampleRate: model.sampleRate,
 			});
@@ -238,10 +301,10 @@ function wakeStreamSession(session: StreamSession): void {
 	wake?.();
 }
 
-function pushToStreamSession(id: string, text: string): void {
+function pushToStreamSession(id: string, text: string, voice?: string): void {
 	const session = streamSessions.get(id);
 	if (!session || session.cancelled) return;
-	session.queue.push(text);
+	session.queue.push(voice ? { text, voice } : { text });
 	wakeStreamSession(session);
 }
 
@@ -271,7 +334,7 @@ export function startTtsWorker(transport: TtsTransport): void {
 				startStreamSession(transport, message);
 				return;
 			case "stream-push":
-				pushToStreamSession(message.id, message.text);
+				pushToStreamSession(message.id, message.text, message.voice);
 				return;
 			case "stream-end":
 				endStreamSession(message.id);

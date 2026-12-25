@@ -665,6 +665,7 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 		if (cfgSpeechEnabled.get(this.session.settings)) {
 			vocalizer.speak(
 				[...named.map(field => questions.get(field) ?? field.name), ...cards.map(cardQuestion)].join("\n"),
+				{ category: "notify" },
 			);
 		}
 
