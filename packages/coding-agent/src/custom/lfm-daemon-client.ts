@@ -3,6 +3,7 @@
  * Desktop reachability check. Powers `/settings -> Custom` watcher controls
  * and fast fail-open auto-start inside local speech rewriting.
  */
+import type { Settings } from "../config/settings";
 import type { SubmenuOption } from "../config/settings-defs";
 import { daemonClient } from "../daemon/client";
 import {
@@ -12,6 +13,7 @@ import {
 	LFM_MLX_VERSION,
 	type LfmDaemonStatus,
 } from "./lfm-daemon-module";
+import { cfgCustomLfmAutoStart, cfgCustomLfmBackend, cfgCustomLfmIdleMinutes, safeGetCustom } from "./settings";
 
 const OLLAMA_URL = "http://127.0.0.1:11434/api/tags";
 const CIRCUIT_COOLDOWN_MS = 30_000;
@@ -142,6 +144,19 @@ export async function ensureLfmRunning(idleMinutes = 15, signal?: AbortSignal): 
 	} finally {
 		if (signal && onAbort) signal.removeEventListener("abort", onAbort);
 	}
+}
+
+export function warmLfmOnStartup(
+	settings: Settings,
+	starter: (idleMinutes: number) => Promise<boolean> = ensureLfmRunning,
+): boolean {
+	const backend = safeGetCustom(() => cfgCustomLfmBackend.get(settings), "mlx");
+	if (backend !== "mlx") return false;
+	const autoStart = safeGetCustom(() => cfgCustomLfmAutoStart.get(settings), true);
+	if (!autoStart) return false;
+	const idleMinutes = safeGetCustom(() => cfgCustomLfmIdleMinutes.get(settings), 15);
+	void starter(idleMinutes).catch(() => {});
+	return true;
 }
 
 export function formatMlxStatusLine(status: LfmCombinedStatus): string {

@@ -44,7 +44,8 @@ export const cfgCustomLfmAutoStart = register({
 		tab: "custom",
 		group: "Local AI Daemon",
 		label: "Auto-Start MLX Server",
-		description: "Start the managed mlx_vlm.server automatically when local speech rewriting or @a:tiny needs it.",
+		description:
+			"Start and warm up the managed mlx_vlm.server automatically when OMP opens (and when local speech rewriting or @a:tiny needs it).",
 	},
 });
 

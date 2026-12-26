@@ -45,6 +45,7 @@ import {
 import chalk from "@oh-my-pi/pi-utils/chalk";
 
 import { requestSupervisedRestart } from "../cli/restart-supervisor";
+import { warmLfmOnStartup } from "../custom/lfm-daemon-client";
 import type { CollabGuestLink } from "../collab/guest";
 import { CollabController } from "../collab/controller";
 import type { CollabHost } from "../collab/host";
@@ -2636,6 +2637,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#applyVimModeSetting();
 		this.#syncVimStatus();
 		void this.#syncSessionPinned();
+		warmLfmOnStartup(this.settings);
 		// Single side-effect point for title changes; registered before the init steps that can rename.
 		this.#eventBusUnsubscribers.push(
 			this.sessionManager.onPersistenceError(error => {
