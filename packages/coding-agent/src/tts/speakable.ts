@@ -23,6 +23,7 @@
  * Pure and synchronous — the vocalizer owns timers (idle flush) and the
  * session lifecycle, so this class stays trivially unit-testable.
  */
+import { stripPauseTags } from "../custom/speech-pauses";
 
 /** Minimum length before the very first segment may cut at a sentence boundary. */
 const FIRST_SEGMENT_MIN = 12;
@@ -101,7 +102,7 @@ function normalizeSpeakable(raw: string): string {
 		})
 		.replace(/\s+/g, " ")
 		.trim();
-	return HAS_SPEAKABLE_RE.test(spoken) ? spoken : "";
+	return HAS_SPEAKABLE_RE.test(stripPauseTags(spoken)) ? spoken : "";
 }
 
 /**
@@ -147,10 +148,21 @@ function findLastClauseCut(text: string, min: number, max: number): number {
 	return best;
 }
 
-/** Word-level cut for text with no usable punctuation: last space at or before `max`. */
+/** Word-level cut for text with no usable punctuation: last space at or before `max`, never splitting `[pause...]`. */
 function findForcedCut(text: string, max: number): number {
 	const space = text.lastIndexOf(" ", max);
-	return space > 0 ? space + 1 : Math.min(max, text.length);
+	let cut = space > 0 ? space + 1 : Math.min(max, text.length);
+	const tagRe = /\[pause(?::[^\]]*)?\]/gi;
+	let match: RegExpExecArray | null;
+	while ((match = tagRe.exec(text)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		if (start < cut && cut < end) {
+			cut = start > 0 ? start : end;
+			break;
+		}
+	}
+	return cut;
 }
 
 /** How a line-start prefix resolved. */

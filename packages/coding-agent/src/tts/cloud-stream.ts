@@ -15,6 +15,7 @@ import type { Api, ApiKeyResolver, Model } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { synthesizeSpeech } from "@oh-my-pi/pi-ai/speech";
 import { logger } from "@oh-my-pi/pi-utils";
+import { stripPauseTags } from "../custom/speech-pauses";
 import { AudioChunkChannel, type TtsAudio, type TtsStreamHandle, ttsClient } from "./tts-client";
 import { decodeWav, resamplePcm } from "./wav";
 
@@ -73,9 +74,11 @@ export function createCloudSpeechStream(options: CloudSpeechStreamOptions): TtsS
 			if (!audio) throw new Error("local synthesis returned no audio");
 			return audio;
 		}
+		const spoken = stripPauseTags(text);
+		if (!spoken) return { pcm: new Float32Array(0), sampleRate: sampleRate ?? 24000 };
 		const { audio } = await synthesizeSpeech(
 			model,
-			{ text, format: "wav" },
+			{ text: spoken, format: "wav" },
 			{ apiKey: options.resolveApiKey(model), signal },
 		);
 		try {

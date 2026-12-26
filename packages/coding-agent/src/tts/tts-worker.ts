@@ -10,6 +10,7 @@ import {
 } from "./models";
 import { runFramedStdioWorker } from "../daemon/modules/speech-frames";
 import { hasVoiceFileInDir } from "../custom/custom-voices";
+import { concatPcm, hasPauseTag, makeSilencePcm, parsePauseParts } from "../custom/speech-pauses";
 import type { TtsTransport, TtsWorkerInbound, TtsWorkerOutbound } from "./tts-protocol";
 
 const TTS_TASK = "text-to-speech";
@@ -24,6 +25,7 @@ const TTS_TASK = "text-to-speech";
 const BATCH_CHARS = 400;
 /** A segment that already ends its sentence (optionally inside closing quotes/brackets). */
 const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/;
+const TRAILING_PAUSE_RE = /\[pause[^\]]*\]\s*$/i;
 
 const models = new Map<TtsLocalModelKey, Promise<PhononTts>>();
 const modelDirs = new Map<TtsLocalModelKey, string>();
@@ -137,6 +139,27 @@ function enqueueRequest(
 	);
 }
 
+async function synthesizeWithPauses(
+	model: PhononTts,
+	text: string,
+	options: { voice: string; durationDelta: number },
+): Promise<Float32Array> {
+	if (!hasPauseTag(text)) {
+		return model.synthesize(text, options);
+	}
+	const parts = parsePauseParts(text);
+	const chunks: Float32Array[] = [];
+	for (const part of parts) {
+		if (part.kind === "pause") {
+			chunks.push(makeSilencePcm(model.sampleRate, part.ms));
+		} else {
+			const pcm = await model.synthesize(part.text, options);
+			if (pcm.length > 0) chunks.push(pcm);
+		}
+	}
+	return concatPcm(chunks);
+}
+
 async function handleQueuedRequest(
 	transport: TtsTransport,
 	request: Extract<TtsWorkerInbound, { type: "synthesize" | "download" }>,
@@ -150,7 +173,7 @@ async function handleQueuedRequest(
 		const baseOptions = speechRequest(request.modelKey, request.voice, request.speed);
 		const initialModel = await loadModel(request.modelKey, transport, request.id);
 		const resolved = await resolveLiveVoice(request.modelKey, initialModel, request.voice, transport, request.id);
-		const pcm = await resolved.model.synthesize(request.text, {
+		const pcm = await synthesizeWithPauses(resolved.model, request.text, {
 			voice: resolved.voice,
 			durationDelta: baseOptions.durationDelta,
 		});
@@ -213,7 +236,8 @@ function takeBatch(
 		(queue[0]!.voice ?? defaultVoice) === batchVoice &&
 		batch.length + queue[0]!.text.length < BATCH_CHARS
 	) {
-		batch = `${SENTENCE_END_RE.test(batch) ? batch : `${batch}.`} ${queue.shift()!.text}`;
+		const needsDot = !SENTENCE_END_RE.test(batch) && !TRAILING_PAUSE_RE.test(batch);
+		batch = `${needsDot ? `${batch}.` : batch} ${queue.shift()!.text}`;
 	}
 	return { text: batch, voice: batchVoice };
 }
@@ -249,7 +273,7 @@ async function runStreamSession(transport: TtsTransport, id: string, session: St
 			const batch = takeBatch(session.queue, segment, index > 0, session.voice);
 			const resolved = await resolveLiveVoice(session.modelKey, model, batch.voice, transport, id);
 			model = resolved.model;
-			const pcm = await model.synthesize(batch.text, {
+			const pcm = await synthesizeWithPauses(model, batch.text, {
 				voice: resolved.voice,
 				durationDelta: baseOptions.durationDelta,
 			});
