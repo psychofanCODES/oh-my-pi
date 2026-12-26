@@ -37,7 +37,7 @@ import {
 	renderMarkdownFrame,
 	takeExtensionLinks,
 } from "@oh-my-pi/pi-tui/text/markdown/index";
-import { replaceTabs, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+import { replaceTabs, wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
@@ -47,9 +47,10 @@ import {
 	cfgCustomThinkingCollapsedByDefault,
 	cfgCustomThinkingPlainStyle,
 	cfgCustomThinkingPreviewLines,
+	cfgCustomThinkingTransformEnabled,
 	safeGetCustom,
 } from "../../../custom/settings";
-import type { ThinkingViewMode } from "../../../custom/thinking-transform";
+import { paintCollapsibleThinkingSection, type ThinkingSectionTerm } from "../../../custom/thinking-ui";
 import { providerDisplayText } from "../../transcript/provider-text";
 import { terminalPaddingX } from "../terminal-padding";
 import { expandKeyLabel } from "../../keys/hints";
@@ -76,16 +77,7 @@ interface ProseTerm {
 	deferFigures?: boolean;
 }
 
-interface SectionTerm {
-	spaceAfter?: boolean;
-	collapsed?: boolean;
-	took?: number;
-	live?: boolean;
-	collapsible?: boolean;
-	viewMode?: ThinkingViewMode;
-	transformStatus?: "loading" | "ready" | "fallback";
-	transformNote?: string;
-}
+type SectionTerm = ThinkingSectionTerm;
 
 interface ErrorTerm {
 	preview?: string;
@@ -305,114 +297,33 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 		} else if (child.kind === "section" && role.startsWith("omp.thinking")) {
 			const term = termOf<SectionTerm>(child);
 			const body = child.children().find(c => c.kind === "md");
-			const isLive = term.live === true;
 			const defaultCollapse = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
 			const plainStyle = safeGetCustom(() => cfgCustomThinkingPlainStyle.get(settings), true);
-			const useCollapsible = term.collapsible === true || defaultCollapse;
+			const transformEnabled = safeGetCustom(() => cfgCustomThinkingTransformEnabled.get(settings), true);
+			const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 0));
+			const useCollapsible = term.collapsible !== false;
 			const collapsed = useCollapsible && (term.collapsed ?? defaultCollapse);
 			const pad = " ".repeat(terminalPaddingX());
-			const toggleAct = `toggle-thinking:${key}`;
-			const isHovered = cx.hovered(node)?.act === toggleAct;
-			// `ThinkingPart.took` is in milliseconds; convert to whole seconds.
-			const tookSeconds = typeof term.took === "number" && term.took > 0 ? Math.max(0, Math.round(term.took / 1000)) : 0;
-			const statusSuffix = isLive ? " · Thinking…" : tookSeconds > 0 ? ` (${tookSeconds}s)` : "";
-			if (useCollapsible && body) {
-				const chevron = collapsed ? "▸" : "▾";
-				const actionLabel = collapsed ? "Show thinking" : "Hide thinking";
-				const headerLabel = `${chevron} ${actionLabel}${statusSuffix}`;
-				const headerText = isHovered
-					? theme.fg("accent", headerLabel)
-					: plainStyle
-						? theme.fg("muted", headerLabel)
-						: theme.fg("thinkingText", headerLabel);
-				const headerWidth = visibleWidth(headerLabel);
-				const padWidth = pad.length;
-				const currentMode: ThinkingViewMode = term.viewMode ?? "original";
-				const hoveredAct = cx.hovered(node)?.act;
-				const modeItems: readonly { id: ThinkingViewMode; label: string }[] = [
-					{ id: "original", label: "[Original]" },
-					{ id: "summary", label: "[Summary]" },
-					{ id: "paraphrase", label: "[Paraphrase]" },
-				];
-				const gapBetweenPills = 1;
-				const pillsTotalWidth =
-					modeItems.reduce((sum, item) => sum + visibleWidth(item.label), 0) +
-					gapBetweenPills * (modeItems.length - 1);
-				const inlinePills = padWidth + headerWidth + 3 + pillsTotalWidth <= cx.width;
-
-				hits.push({
-					row: rows.length,
-					col: padWidth,
-					width: headerWidth,
-					height: 1,
-					node,
-					act: toggleAct,
-				});
-
-				const renderPillsAt = (rowIdx: number, startCol: number): string => {
-					let cursorCol = startCol;
-					const parts: string[] = [];
-					for (let i = 0; i < modeItems.length; i++) {
-						const item = modeItems[i]!;
-						const act = `thinking-mode:${key}:${item.id}`;
-						const w = visibleWidth(item.label);
-						hits.push({
-							row: rowIdx,
-							col: cursorCol,
-							width: w,
-							height: 1,
-							node,
-							act,
-						});
-						const active = currentMode === item.id;
-						const hovered = hoveredAct === act;
-						parts.push(active || hovered ? theme.fg("accent", item.label) : theme.fg("dim", item.label));
-						cursorCol += w;
-						if (i < modeItems.length - 1) {
-							parts.push(" ");
-							cursorCol += gapBetweenPills;
-						}
-					}
-					return parts.join("");
-				};
-
-				if (inlinePills) {
-					const pillStartCol = padWidth + headerWidth + 3;
-					rows.push(`${pad}${headerText}   ${renderPillsAt(rows.length, pillStartCol)}`);
-				} else {
-					rows.push(`${pad}${headerText}`);
-					const pillRowIdx = rows.length;
-					rows.push(`${pad}${renderPillsAt(pillRowIdx, padWidth)}`);
-				}
-				rendered = true;
-			}
 			if (body) {
-				if (useCollapsible && !collapsed && term.transformStatus === "fallback" && term.transformNote) {
-					rows.push(`${pad}${theme.fg("dim", term.transformNote)}`);
-				}
 				const frame = markdownRows(body, cx, true);
-				if (useCollapsible && collapsed) {
-					const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 0));
-					const shown = previewLines > 0 ? frame.rows.slice(0, previewLines) : [];
-					if (shown.length > 0) rows.push(...shown);
-					const hiddenCount = frame.rows.length - shown.length;
-					if (hiddenCount > 0 && previewLines > 0) {
-						hits.push({
-							row: rows.length,
-							col: 0,
-							width: cx.width,
-							height: 1,
-							node,
-							act: toggleAct,
-						});
-						rows.push(
-							`${pad}${theme.fg("dim", `… +${hiddenCount} more ${hiddenCount === 1 ? "line" : "lines"} (click to expand)`)}`,
-						);
-					}
-					rendered = true;
-				} else if (useCollapsible) {
-					rows.push(...frame.rows);
-					rendered ||= frame.rows.length > 0;
+				if (useCollapsible) {
+					const drew = paintCollapsibleThinkingSection({
+						node,
+						key,
+						term,
+						theme,
+						width: cx.width,
+						pad,
+						plainStyle,
+						collapsed,
+						transformEnabled,
+						previewLines,
+						bodyRows: frame.rows,
+						hoveredAct: cx.hovered(node)?.act,
+						rows,
+						hits,
+					});
+					rendered ||= drew;
 				} else {
 					streamed(frame, propsOf<{ stream: boolean }>(body).stream === true);
 					rendered ||= frame.rows.length > 0;

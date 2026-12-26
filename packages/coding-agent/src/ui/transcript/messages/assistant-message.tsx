@@ -36,13 +36,18 @@
 import type { AssistantMessage, ImageContent, ThinkingContent } from "@oh-my-pi/pi-ai";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
 import { settings } from "../../../config/settings";
-import { cfgCustomThinkingCollapsedByDefault, safeGetCustom } from "../../../custom/settings";
+import {
+	cfgCustomThinkingCollapsedByDefault,
+	cfgCustomThinkingTransformEnabled,
+	safeGetCustom,
+} from "../../../custom/settings";
 import {
 	getCachedThinkingTransform,
 	requestThinkingTransform,
 	type ThinkingTransformResult,
 	type ThinkingViewMode,
 } from "../../../custom/thinking-transform";
+import { thinkingContentHash } from "../../../custom/thinking-ui";
 import {
 	computed,
 	effect,
@@ -390,10 +395,11 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 	const toggled = signal<ReadonlyMap<number, boolean>>(new Map());
 	/** Selected thinking display mode per block; strictly defaults to `"original"`. */
 	const thinkingViewModes = signal<ReadonlyMap<number, ThinkingViewMode>>(new Map());
-	/** Per-block transient transform outcomes (loading / fallback / ready). */
-	const transformStates = new Map<string, ThinkingTransformResult>();
-	const loadingTransforms = new Set<string>();
+	/** Per-block transient transform outcomes keyed with the exact originalText hash to avoid stale streaming summaries. */
+	const transformStates = new Map<string, { hash: string; result: ThinkingTransformResult }>();
+	const loadingTransforms = new Map<string, string>();
 	const transformRevision = signal(0);
+	let lastGlobalExpand: boolean | undefined;
 	const flag = (value: Reactive<boolean> | undefined, fallback: boolean): boolean =>
 		value === undefined ? fallback : read(value);
 
@@ -461,6 +467,11 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 		const live = !finalized && flag(model.transient, false);
 		const hide = flag(model.hideThinking, false);
 		const expand = flag(model.expandThinking, false);
+		if (lastGlobalExpand !== undefined && lastGlobalExpand !== expand) {
+			// Keep global expand/collapse hotkey in sync with manual mouse overrides.
+			untrack(() => toggled.set(new Map()));
+		}
+		lastGlobalExpand = expand;
 		const showImages = flag(model.showImages, true);
 		const native = nativeRendering();
 		// Tern draws a reply's ```svg fences itself, as vectors in its own palette and fonts, streaming or settled.
@@ -503,14 +514,19 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			const thinkingLive = last === liveThought;
 			const shown = providerTextView(text, obfuscator, streaming, wireRefs);
 			const defaultCollapsed = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
+			const transformEnabled = safeGetCustom(() => cfgCustomThinkingTransformEnabled.get(settings), true);
 			const originalText = shown?.text ?? text;
-			const viewMode: ThinkingViewMode = viewModes.get(first) ?? "original";
+			const contentHash = thinkingContentHash(originalText);
+			const viewMode: ThinkingViewMode = transformEnabled ? (viewModes.get(first) ?? "original") : "original";
 			let displayText = originalText;
 			let transformStatus: "loading" | "ready" | "fallback" | undefined;
 			let transformNote: string | undefined;
-			if (viewMode === "summary" || viewMode === "paraphrase") {
+			if (transformEnabled && (viewMode === "summary" || viewMode === "paraphrase")) {
 				const stateKey = `${first}:${viewMode}`;
-				const cached = getCachedThinkingTransform(originalText, viewMode) ?? transformStates.get(stateKey);
+				const cachedMem = transformStates.get(stateKey);
+				const cached =
+					getCachedThinkingTransform(originalText, viewMode) ??
+					(cachedMem?.hash === contentHash ? cachedMem.result : undefined);
 				if (cached?.status === "ready" && cached.text) {
 					displayText = cached.text;
 					transformStatus = "ready";
@@ -518,12 +534,25 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 					displayText = originalText;
 					transformStatus = "fallback";
 					transformNote = cached.note ?? "LFM3 unavailable — showing Original";
-				} else if (loadingTransforms.has(stateKey)) {
+				} else if (loadingTransforms.get(stateKey) === contentHash) {
 					displayText =
 						viewMode === "summary"
 							? "Summarizing thinking with local LFM3…"
 							: "Paraphrasing thinking with local LFM3…";
 					transformStatus = "loading";
+				} else if (!thinkingLive && originalText.trim() && loadingTransforms.get(stateKey) !== contentHash) {
+					// Auto-refresh stale streaming summary/paraphrase once the thinking block finalizes.
+					loadingTransforms.set(stateKey, contentHash);
+					displayText =
+						viewMode === "summary"
+							? "Refreshing summary with local LFM3…"
+							: "Refreshing paraphrase with local LFM3…";
+					transformStatus = "loading";
+					void requestThinkingTransform(originalText, viewMode).then(result => {
+						if (loadingTransforms.get(stateKey) === contentHash) loadingTransforms.delete(stateKey);
+						transformStates.set(stateKey, { hash: contentHash, result });
+						if (mounted) transformRevision.set(transformRevision.peek() + 1);
+					});
 				}
 			}
 			out.set(`k${first}`, {
@@ -538,7 +567,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				live: thinkingLive,
 				stream: streaming && viewMode === "original",
 				collapsed: toggles.get(first) ?? (!expand && !(native && thinkingLive) && defaultCollapsed),
-				collapsible: toggles.has(first) || defaultCollapsed,
+				collapsible: true,
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,
@@ -797,22 +826,30 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 								nextModes.set(index, requestedMode);
 								thinkingViewModes.set(nextModes);
 
-								if (requestedMode === "summary" || requestedMode === "paraphrase") {
-									// Open the block so the user immediately sees the chosen view.
-									const nextToggled = new Map(toggled());
-									nextToggled.set(index, false);
-									toggled.set(nextToggled);
+								// Always unfold so clicking Original, Summary, or Paraphrase never feels like a dead click.
+								const nextToggled = new Map(toggled());
+								nextToggled.set(index, false);
+								toggled.set(nextToggled);
 
+								if (requestedMode === "summary" || requestedMode === "paraphrase") {
 									const part = parts().get(rawKey);
 									if (part?.kind === "thinking" && part.originalText.trim()) {
 										const stateKey = `${index}:${requestedMode}`;
-										transformStates.delete(stateKey);
-										if (!getCachedThinkingTransform(part.originalText, requestedMode) && !loadingTransforms.has(stateKey)) {
-											loadingTransforms.add(stateKey);
+										const hash = thinkingContentHash(part.originalText);
+										const existingState = transformStates.get(stateKey);
+										// Clear stale fallback or mismatched streaming hash so clicking retries cleanly.
+										if (existingState?.result.status === "fallback" || existingState?.hash !== hash) {
+											transformStates.delete(stateKey);
+										}
+										if (
+											!getCachedThinkingTransform(part.originalText, requestedMode) &&
+											loadingTransforms.get(stateKey) !== hash
+										) {
+											loadingTransforms.set(stateKey, hash);
 											transformRevision.set(transformRevision.peek() + 1);
 											void requestThinkingTransform(part.originalText, requestedMode).then(result => {
-												loadingTransforms.delete(stateKey);
-												transformStates.set(stateKey, result);
+												if (loadingTransforms.get(stateKey) === hash) loadingTransforms.delete(stateKey);
+												transformStates.set(stateKey, { hash, result });
 												if (mounted) transformRevision.set(transformRevision.peek() + 1);
 											});
 										} else {

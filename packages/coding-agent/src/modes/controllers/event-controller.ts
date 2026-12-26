@@ -2399,9 +2399,13 @@ export class EventController {
 	 * live (the final message is spoken at turn end).
 	 */
 	#vocalizeDelta(event: Extract<AgentSessionEvent, { type: "message_update" }>): void {
+		const delta = event.assistantMessageEvent;
+		if (delta.type === "text_delta") {
+			// Always stream the live 2-sentence visual subtitle bubble, even when voice is muted.
+			vocalizer.pushLiveCaptionDelta(delta.delta);
+		}
 		if (!cfgSpeechEnabled.get(settings)) return;
 		const mode = cfgSpeechMode.get(settings);
-		const delta = event.assistantMessageEvent;
 		if (delta.type === "text_delta" && (mode === "assistant" || mode === "all")) {
 			vocalizer.pushDelta(delta.delta);
 		} else if (delta.type === "thinking_delta" && mode === "all") {
@@ -2416,6 +2420,7 @@ export class EventController {
 	 */
 	#handleTurnEnd(event: Extract<AgentSessionEvent, { type: "turn_end" }>): void {
 		this.#captionStep(event);
+		vocalizer.finishLiveCaption();
 		if (!cfgSpeechEnabled.get(settings)) return;
 		if (cfgSpeechMode.get(settings) !== "yield") {
 			vocalizer.flush();
@@ -2705,6 +2710,9 @@ export class EventController {
 		const unlockedThinkingVisibility =
 			event.message.role === "assistant" && this.ctx.noteDisplayableThinkingContent(event.message);
 		if (unlockedThinkingVisibility && this.ctx.streaming) this.#streamingReveal.resyncVisibility();
+		if (event.message.role === "assistant") {
+			vocalizer.finishLiveCaption();
+		}
 		if (event.message.role === "assistant" && cfgSpeechEnabled.get(settings)) {
 			if (event.message.stopReason === "aborted") {
 				// Esc / Ctrl+C / interrupt: stop speaking now and drop the trailing partial.

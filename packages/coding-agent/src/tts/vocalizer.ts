@@ -49,12 +49,13 @@ import { resolveRoleChain } from "../config/model-resolver";
 import { roleCandidatePool } from "../config/model-roles";
 import { type Settings, settings } from "../config/settings";
 import { createCloudSpeechStream } from "./cloud-stream";
-import { DEFAULT_TTS_VOICE, TTS_LOCAL_MODELS } from "./models";
+import { DEFAULT_TTS_VOICE, TTS_LOCAL_MODELS, TTS_LOCAL_VOICES } from "./models";
 import { SpeakableStream } from "./speakable";
 import { BlockAccumulator, type SpeechEnhancer } from "./speech-enhancer";
 import { createStreamingPlayer, DUCK_GAIN } from "./streaming-player";
 import { type TtsStreamHandle, ttsClient } from "./tts-client";
 
+import { isSafeVoiceStem } from "../custom/custom-voices";
 import { resolveDynamicVoice, type SpeechCategory } from "../custom/voice-router";
 import {
 	cfgSpeechCloud,
@@ -105,6 +106,32 @@ export interface SpeechWatcherSnapshot {
 	activeChunkIndex: number;
 	chunks: SpeechChunkRecord[];
 	history: SpeechUtteranceRecord[];
+	liveBubbleText: string;
+	liveStreaming: boolean;
+}
+
+const LIVE_BUBBLE_MAX_CHARS = 280;
+const LIVE_BUBBLE_BUFFER_MAX = 4000;
+
+/** Clean streamed markdown and extract the last 1–2 readable sentences for the floating bubble. */
+export function extractLastTwoSentences(raw: string): string {
+	const stripped = raw
+		.replace(/```[\s\S]*?(?:```|$)/g, " ")
+		.replace(/`([^`]+)`/g, "$1")
+		.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+		.replace(/^#{1,6}\s+/gm, "")
+		.replace(/^\s*[:]{3,}[^\n]*$/gm, " ")
+		.replace(/[*_~>|]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!stripped) return "";
+	const sentences = stripped
+		.split(/(?<=[.!?])\s+/)
+		.map(s => s.trim())
+		.filter(s => s.length > 0);
+	const picked = sentences.length >= 2 ? sentences.slice(-2).join(" ") : stripped;
+	if (picked.length <= LIVE_BUBBLE_MAX_CHARS) return picked;
+	return `…${picked.slice(-(LIVE_BUBBLE_MAX_CHARS - 1)).trimStart()}`;
 }
 
 /**
@@ -225,6 +252,10 @@ export class Vocalizer {
 	#activeChunkIndex = -1;
 	/** Timers advancing `#activeChunkIndex` in sync with buffered audio duration. */
 	#chunkTimers = new Set<NodeJS.Timeout>();
+	/** Live visual caption buffer feeding the always-on-top 70% subtitle bubble even when muted. */
+	#liveStreamBuffer = "";
+	#liveStreaming = false;
+	#liveResetNext = true;
 	/** Available rewrite slots; blocks queue when exhausted. */
 	#rewriteSlots = MAX_REWRITES_IN_FLIGHT;
 	#slotWaiters: Array<() => void> = [];
@@ -369,6 +400,54 @@ export class Vocalizer {
 		this.#livePlayers.clear();
 	}
 
+	/** Append live assistant text deltas for the always-on-top 2-sentence subtitle bubble. */
+	pushLiveCaptionDelta(delta: string): void {
+		if (!delta) return;
+		if (this.#liveResetNext) {
+			this.#liveStreamBuffer = "";
+			this.#liveResetNext = false;
+		}
+		this.#liveStreaming = true;
+		this.#liveStreamBuffer += delta;
+		if (this.#liveStreamBuffer.length > LIVE_BUBBLE_BUFFER_MAX) {
+			this.#liveStreamBuffer = this.#liveStreamBuffer.slice(-LIVE_BUBBLE_BUFFER_MAX);
+		}
+	}
+
+	/** Mark the live assistant text stream finished (keeps last 2 sentences visible briefly). */
+	finishLiveCaption(): void {
+		this.#liveStreaming = false;
+		this.#liveResetNext = true;
+	}
+
+	/** Play a short instant sample of `voice` (bypasses mute and LFM3 rewriting). */
+	previewVoice(voice: string, role?: SpeechCategory): boolean {
+		const trimmed = voice.trim();
+		if (!trimmed) return false;
+		const builtIn = TTS_LOCAL_VOICES.some(v => v.id.toLowerCase() === trimmed.toLowerCase());
+		if (!builtIn && !isSafeVoiceStem(trimmed)) return false;
+		const roleText =
+			role === "alert"
+				? "ready for alerts and warnings"
+				: role === "notify"
+					? "ready for short confirmations"
+					: role === "explain"
+						? "ready for explanations and walkthroughs"
+						: "ready to narrate your replies";
+		const sample = `Hi David, this is ${trimmed}, ${roleText}.`;
+		this.clear();
+		const record = this.#createUtteranceRecord(role);
+		this.#recordChunk(record, sample, trimmed);
+		this.#activeRecordId = record.id;
+		this.#activeChunkIndex = 0;
+		const abort = new AbortController();
+		this.#liveAborts.add(abort);
+		const handle = this.#openSession(abort, record, 0);
+		handle.push(sample, trimmed);
+		handle.end();
+		return true;
+	}
+
 	/** Snapshot of current speech state and recent utterances for the menu-bar watcher. */
 	getWatcherSnapshot(): SpeechWatcherSnapshot {
 		const speechSettings = this.#modelSource?.settings ?? settings;
@@ -379,6 +458,8 @@ export class Vocalizer {
 			(this.#activeChunkIndex >= 0 ? record?.chunks[this.#activeChunkIndex]?.voice : undefined) ??
 			record?.chunks.at(-1)?.voice;
 		const defaultVoice = cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+		const spokenFallback = record ? record.chunks.slice(-2).map(c => c.text).join(" ") : "";
+		const liveBubbleText = extractLastTwoSentences(this.#liveStreamBuffer || spokenFallback);
 		return {
 			speaking: this.isSpeaking(),
 			muted: this.#muted,
@@ -392,6 +473,8 @@ export class Vocalizer {
 			history: [...this.#history]
 				.reverse()
 				.map(item => ({ ...item, chunks: item.chunks.map(chunk => ({ ...chunk })) })),
+			liveBubbleText,
+			liveStreaming: this.#liveStreaming,
 		};
 	}
 

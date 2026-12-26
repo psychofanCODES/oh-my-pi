@@ -18,10 +18,14 @@ final class WatcherStore: ObservableObject {
     @Published var isPinned: Bool = false
     @Published var isUiOpen: Bool = false
     @Published var wavePhase: Int = 0
+    @Published var liveBubbleEnabled: Bool = UserDefaults.standard.object(forKey: "OMPWatcher.liveBubbleEnabled") as? Bool ?? true
+    @Published var bubbleVisible: Bool = false
 
     private var pointer: ActiveSessionPointer?
     private var pollTask: Task<Void, Never>?
     private var lastInfraProbeAt: Date = .distantPast
+    private var lastBubbleActivityAt: Date = .distantPast
+    private var lastBubbleTextSeen: String = ""
     private var lastIconSignature: String = ""
     private let session: URLSession
     private let pointerURL: URL
@@ -29,6 +33,7 @@ final class WatcherStore: ObservableObject {
     var onStatusChange: ((WatcherColorStatus) -> Void)?
     var onIconUpdate: ((WatcherColorStatus, Bool, Int) -> Void)?
     var onTogglePin: ((Bool) -> Void)?
+    var onBubbleVisibilityChange: ((Bool) -> Void)?
 
     init() {
         let cfg = URLSessionConfiguration.ephemeral
@@ -44,6 +49,10 @@ final class WatcherStore: ObservableObject {
         state?.muted == true
     }
 
+    var liveBubbleText: String {
+        state?.liveBubbleText ?? ""
+    }
+
     var colorStatus: WatcherColorStatus {
         if lastError != nil {
             return .error
@@ -53,6 +62,9 @@ final class WatcherStore: ObservableObject {
         }
         if st.speaking {
             return .speaking
+        }
+        if st.thinkingTransforming == true {
+            return .paraphrasing
         }
         if st.muted || !lfmOnline || lfmLoading {
             return .warn
@@ -159,19 +171,37 @@ final class WatcherStore: ObservableObject {
             await probeInfra()
         }
 
-        if state?.speaking == true && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        let animate = (colorStatus == .speaking || colorStatus == .paraphrasing || lfmLoading) && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        if animate {
             wavePhase = (wavePhase + 1) % 3
         } else if wavePhase != 0 {
             wavePhase = 0
         }
 
+        updateBubbleVisibility()
         emitIconUpdate()
+    }
+
+    private func updateBubbleVisibility() {
+        let text = (state?.liveBubbleText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty && (text != lastBubbleTextSeen || state?.liveStreaming == true || state?.speaking == true) {
+            lastBubbleTextSeen = text
+            lastBubbleActivityAt = Date()
+        }
+        let recent = Date().timeIntervalSince(lastBubbleActivityAt) < 6.0
+        let shouldShow = liveBubbleEnabled && connected && !text.isEmpty &&
+            (state?.liveStreaming == true || state?.speaking == true || recent)
+        if shouldShow != bubbleVisible {
+            bubbleVisible = shouldShow
+            onBubbleVisibilityChange?(shouldShow)
+        }
     }
 
     private func emitIconUpdate(force: Bool = false) {
         let status = colorStatus
         let muted = isMuted
-        let phase = (status == .speaking) ? wavePhase : 0
+        let animated = (status == .speaking || status == .paraphrasing || lfmLoading)
+        let phase = animated ? wavePhase : 0
         let sig = "\(status)-\(muted)-\(phase)"
         if force || sig != lastIconSignature {
             lastIconSignature = sig
@@ -338,6 +368,73 @@ final class WatcherStore: ObservableObject {
             statusMessage = "LFM3 stopped."
             await probeInfra()
             emitIconUpdate()
+        }
+    }
+
+    func toggleLiveBubble() {
+        liveBubbleEnabled.toggle()
+        UserDefaults.standard.set(liveBubbleEnabled, forKey: "OMPWatcher.liveBubbleEnabled")
+        updateBubbleVisibility()
+    }
+
+    func updateVoiceConfig(
+        voiceMode: String? = nil,
+        voiceSingle: String? = nil,
+        voiceNotify: String? = nil,
+        voiceExplain: String? = nil,
+        voiceAlert: String? = nil,
+        thinkingTransformEnabled: Bool? = nil
+    ) {
+        var body: [String: Any] = [:]
+        if let voiceMode { body["voiceMode"] = voiceMode }
+        if let voiceSingle { body["voiceSingle"] = voiceSingle }
+        if let voiceNotify { body["voiceNotify"] = voiceNotify }
+        if let voiceExplain { body["voiceExplain"] = voiceExplain }
+        if let voiceAlert { body["voiceAlert"] = voiceAlert }
+        if let thinkingTransformEnabled { body["thinkingTransformEnabled"] = thinkingTransformEnabled }
+        guard !body.isEmpty else { return }
+        Task {
+            _ = await postControl("/voice-config", body: body)
+        }
+    }
+
+    func previewVoice(_ voice: String, role: String? = nil) {
+        guard !voice.isEmpty else { return }
+        var body: [String: Any] = ["voice": voice]
+        if let role { body["role"] = role }
+        Task {
+            statusMessage = "Previewing \(voice)…"
+            _ = await postControl("/voice-preview", body: body)
+        }
+    }
+
+    func launchAgentMode(_ mode: String) {
+        let cmd: String
+        let label: String
+        switch mode {
+        case "pm":
+            cmd = "ompl pm"
+            label = "Project Manager"
+        case "raw":
+            cmd = "ompl raw"
+            label = "Direct Vibe"
+        default:
+            cmd = "ompl"
+            label = "Coordinator"
+        }
+        statusMessage = "Opening \(label) in Terminal…"
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(cmd)"
+        end tell
+        """
+        var errorInfo: NSDictionary?
+        if let appleScript = NSAppleScript(source: script) {
+            appleScript.executeAndReturnError(&errorInfo)
+        }
+        if errorInfo != nil {
+            statusMessage = "Run '\(cmd)' in Terminal."
         }
     }
 

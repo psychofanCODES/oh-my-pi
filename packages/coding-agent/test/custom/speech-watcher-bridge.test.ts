@@ -32,7 +32,13 @@ function createFakeVocalizer() {
 				activeChunkIndex,
 				chunks,
 				history: [record],
+				liveBubbleText: "Second sentence. Third sentence.",
+				liveStreaming: true,
 			};
+		},
+		previewVoice(voice: string, role?: string): boolean {
+			calls.push(`preview:${voice}:${role ?? "default"}`);
+			return voice.length > 0;
 		},
 		clear(): void {
 			calls.push("clear");
@@ -158,7 +164,24 @@ describe("startSpeechWatcherBridge", () => {
 			expect(lfmStopRes.status).toBe(200);
 			expect(stopCalls).toBe(1);
 
-			expect(fake.calls).toEqual(["clear", "replay:1:2", "rewind:1", "mute:true", "speed:1.15"]);
+			const previewRes = await fetch(`${baseUrl}/voice-preview`, {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ voice: "hugh", role: "notify" }),
+			});
+			expect(previewRes.status).toBe(200);
+			expect(((await previewRes.json()) as Record<string, unknown>).ok).toBe(true);
+
+			expect(state.liveBubbleText).toBe("Second sentence. Third sentence.");
+			expect(state.liveStreaming).toBe(true);
+			expect(fake.calls).toEqual([
+				"clear",
+				"replay:1:2",
+				"rewind:1",
+				"mute:true",
+				"speed:1.15",
+				"preview:hugh:notify",
+			]);
 		} finally {
 			handle.stop();
 			expect(fs.existsSync(pointerPath)).toBe(false);

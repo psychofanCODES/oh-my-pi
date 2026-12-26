@@ -10,8 +10,22 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { settings as globalSettings, type Settings } from "../config/settings";
 import type { Vocalizer } from "../tts/vocalizer";
+import { buildVoiceRuntimeOptions, isSafeVoiceStem } from "./custom-voices";
 import { ensureLfmRunning, stopLfmDaemon } from "./lfm-daemon-client";
+import { isThinkingTransformActive } from "./lfm-priority";
+import {
+	cfgCustomSpeechDynamicVoices,
+	cfgCustomSpeechVoice,
+	cfgCustomSpeechVoiceAlert,
+	cfgCustomSpeechVoiceExplain,
+	cfgCustomSpeechVoiceMode,
+	cfgCustomSpeechVoiceNotify,
+	cfgCustomThinkingTransformEnabled,
+	safeGetCustom,
+} from "./settings";
+import type { SpeechCategory } from "./voice-router";
 
 export interface SpeechWatcherBridgeHandle {
 	readonly port: number;
@@ -24,7 +38,10 @@ export interface SpeechWatcherBridgeOptions {
 	vocalizer: Pick<
 		Vocalizer,
 		"getWatcherSnapshot" | "clear" | "rewind" | "replay" | "setMuted" | "setSpeed"
-	>;
+	> & {
+		previewVoice?: Vocalizer["previewVoice"];
+	};
+	settings?: Settings;
 	cwd: () => string;
 	getSessionId: () => string | undefined;
 	pointerPath?: string;
@@ -97,6 +114,33 @@ export function startSpeechWatcherBridge(options: SpeechWatcherBridgeOptions): S
 	const startedAt = Date.now();
 	const wakeLfm = options.wakeLfm ?? ((mins: number) => ensureLfmRunning(mins));
 	const stopLfm = options.stopLfm ?? (() => stopLfmDaemon());
+	const activeSettings = options.settings ?? globalSettings;
+
+	const voiceConfigSnapshot = () => {
+		const voiceMode = safeGetCustom(() => cfgCustomSpeechVoiceMode.get(activeSettings), "single");
+		const voiceSingle = safeGetCustom(() => cfgCustomSpeechVoice.get(activeSettings), "");
+		const voiceNotify = safeGetCustom(() => cfgCustomSpeechVoiceNotify.get(activeSettings), "delia");
+		const voiceExplain = safeGetCustom(() => cfgCustomSpeechVoiceExplain.get(activeSettings), "easton");
+		const voiceAlert = safeGetCustom(() => cfgCustomSpeechVoiceAlert.get(activeSettings), "easton");
+		const thinkingTransformEnabled = safeGetCustom(
+			() => cfgCustomThinkingTransformEnabled.get(activeSettings),
+			true,
+		);
+		const availableVoices = safeGetCustom(
+			() => buildVoiceRuntimeOptions(false).map(o => ({ id: o.value, label: o.label })),
+			[],
+		);
+		return {
+			thinkingTransforming: isThinkingTransformActive(),
+			thinkingTransformEnabled,
+			voiceMode,
+			voiceSingle,
+			voiceNotify,
+			voiceExplain,
+			voiceAlert,
+			availableVoices,
+		};
+	};
 
 	const snapshotPayload = (port: number, extra?: Record<string, unknown>): Record<string, unknown> => ({
 		pid: process.pid,
@@ -105,6 +149,7 @@ export function startSpeechWatcherBridge(options: SpeechWatcherBridgeOptions): S
 		sessionId: options.getSessionId() ?? null,
 		updatedAt: Date.now(),
 		...options.vocalizer.getWatcherSnapshot(),
+		...voiceConfigSnapshot(),
 		...(extra ?? {}),
 	});
 
@@ -165,6 +210,38 @@ export function startSpeechWatcherBridge(options: SpeechWatcherBridgeOptions): S
 			if (url.pathname === "/lfm/stop") {
 				await stopLfm().catch(() => {});
 				return jsonResponse(snapshotPayload(port, { ok: true }));
+			}
+			if (url.pathname === "/voice-config") {
+				let changed = false;
+				if (body.voiceMode === "single" || body.voiceMode === "dual") {
+					cfgCustomSpeechVoiceMode.set(activeSettings, body.voiceMode);
+					cfgCustomSpeechDynamicVoices.set(activeSettings, body.voiceMode === "dual");
+					changed = true;
+				}
+				const setSafeVoice = (raw: unknown, setter: (v: string) => void) => {
+					if (typeof raw !== "string") return;
+					const trimmed = raw.trim();
+					if (trimmed === "" || isSafeVoiceStem(trimmed)) {
+						setter(trimmed);
+						changed = true;
+					}
+				};
+				setSafeVoice(body.voiceSingle, v => cfgCustomSpeechVoice.set(activeSettings, v));
+				setSafeVoice(body.voiceNotify, v => cfgCustomSpeechVoiceNotify.set(activeSettings, v));
+				setSafeVoice(body.voiceExplain, v => cfgCustomSpeechVoiceExplain.set(activeSettings, v));
+				setSafeVoice(body.voiceAlert, v => cfgCustomSpeechVoiceAlert.set(activeSettings, v));
+				if (typeof body.thinkingTransformEnabled === "boolean") {
+					cfgCustomThinkingTransformEnabled.set(activeSettings, body.thinkingTransformEnabled);
+					changed = true;
+				}
+				return jsonResponse(snapshotPayload(port, { ok: changed }));
+			}
+			if (url.pathname === "/voice-preview") {
+				const voice = typeof body.voice === "string" ? body.voice.trim() : "";
+				const role: SpeechCategory | undefined =
+					body.role === "notify" || body.role === "explain" || body.role === "alert" ? body.role : undefined;
+				const ok = Boolean(voice && options.vocalizer.previewVoice?.(voice, role));
+				return jsonResponse(snapshotPayload(port, { ok }));
 			}
 			return jsonResponse({ error: "not_found" }, 404);
 		},

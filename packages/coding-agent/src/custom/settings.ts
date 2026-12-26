@@ -130,7 +130,7 @@ export const cfgCustomSpeechVoiceMode = register({
 	id: "custom.speech.voiceMode",
 	type: "enum",
 	values: ["single", "dual"] as const,
-	default: "dual",
+	default: "single",
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
@@ -146,7 +146,20 @@ export const cfgCustomSpeechVoiceMode = register({
 export const cfgCustomSpeechDynamicVoices = register({
 	id: "custom.speech.dynamicVoices",
 	type: "boolean",
+	default: false,
+});
+
+export const cfgCustomSpeechRollingContext = register({
+	id: "custom.speech.rollingContext",
+	type: "boolean",
 	default: true,
+	ui: {
+		tab: "custom",
+		group: "Speech & Voices",
+		label: "Short Speech Context (2B Safe)",
+		description:
+			"Pass one short plain-English sentence from the previous spoken reply so LFM3 resolves pronouns without cluttering its 2B context.",
+	},
 });
 
 export const cfgCustomSpeechVoice = register({
@@ -227,6 +240,19 @@ export const cfgCustomThinkingCollapsedByDefault = register({
 		label: "Collapse Thinking by Default",
 		description:
 			"Fold main-model thinking blocks behind a clickable '▸ Show thinking' / '▾ Hide thinking' control while streaming and when finished.",
+	},
+});
+
+export const cfgCustomThinkingTransformEnabled = register({
+	id: "custom.thinking.transformEnabled",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "custom",
+		group: "Thinking Blocks",
+		label: "LFM3 Thinking Summary / Paraphrase",
+		description:
+			"Allow local LFM3 to summarize or paraphrase thinking blocks. Turn OFF if fast models swamp local LFM3; spoken replies always take priority.",
 	},
 });
 

@@ -45,6 +45,8 @@ import {
 	stopLfmDaemon,
 } from "../../custom/lfm-daemon-client";
 import { buildVoiceRuntimeOptions } from "../../custom/custom-voices";
+import type { SpeechCategory } from "../../custom/voice-router";
+import { vocalizer } from "../../tts/vocalizer";
 import {
 	cfgCustomLfmDaemonAction,
 	cfgCustomLfmIdleMinutes,
@@ -948,6 +950,18 @@ export class SelectorController {
 		if (id === cfgCustomSpeechVoiceMode.id && (value === "single" || value === "dual")) {
 			cfgCustomSpeechDynamicVoices.set(this.ctx.session.settings, value === "dual");
 			return;
+		}
+		if (typeof value === "string" && value.trim()) {
+			const voiceRoleMap = new Map<string, SpeechCategory | undefined>([
+				[cfgCustomSpeechVoice.id, undefined],
+				[cfgCustomSpeechVoiceNotify.id, "notify"],
+				[cfgCustomSpeechVoiceExplain.id, "explain"],
+				[cfgCustomSpeechVoiceAlert.id, "alert"],
+			]);
+			if (voiceRoleMap.has(id)) {
+				vocalizer.previewVoice(value.trim(), voiceRoleMap.get(id));
+				return;
+			}
 		}
 		if (id === cfgCustomLfmDaemonAction.id && typeof value === "string") {
 			void this.#runLfmDaemonAction(value);

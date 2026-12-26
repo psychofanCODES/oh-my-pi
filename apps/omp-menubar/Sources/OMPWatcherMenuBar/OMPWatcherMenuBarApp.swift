@@ -18,6 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private var popover = NSPopover()
     private var floatingPanel: NSPanel?
+    private var liveBubblePanel: NSPanel?
+
+    private let bubbleOriginXKey = "OMPWatcher.liveBubbleOriginX"
+    private let bubbleOriginYKey = "OMPWatcher.liveBubbleOriginY"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -43,6 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         store.onTogglePin = { [weak self] pinned in
             self?.setFloatingPanelVisible(pinned)
         }
+        store.onBubbleVisibilityChange = { [weak self] visible in
+            self?.setLiveBubbleVisible(visible)
+        }
         store.start()
     }
 
@@ -66,7 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidShow(_ notification: Notification) {
-        // Ensure hover states fire immediately even while Terminal keeps keyboard focus.
         popover.contentViewController?.view.window?.acceptsMouseMovedEvents = true
         popover.contentViewController?.view.window?.makeFirstResponder(nil)
     }
@@ -84,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             if floatingPanel == nil {
                 let panel = NSPanel(
-                    contentRect: NSRect(x: 0, y: 0, width: 376, height: 470),
+                    contentRect: NSRect(x: 0, y: 0, width: 392, height: 610),
                     styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow],
                     backing: .buffered,
                     defer: false
@@ -109,109 +115,171 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    private func setLiveBubbleVisible(_ visible: Bool) {
+        if visible {
+            if liveBubblePanel == nil {
+                let contentView = LiveSubtitleBubbleView(store: store)
+                let hosting = NSHostingController(rootView: contentView)
+                hosting.view.wantsLayer = true
+                hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+                let panel = NSPanel(
+                    contentRect: NSRect(x: 0, y: 0, width: 440, height: 74),
+                    styleMask: [.borderless, .nonactivatingPanel],
+                    backing: .buffered,
+                    defer: false
+                )
+                panel.isFloatingPanel = true
+                panel.level = .floating
+                panel.hidesOnDeactivate = false
+                panel.isOpaque = false
+                panel.backgroundColor = .clear
+                panel.hasShadow = true
+                panel.alphaValue = 0.70
+                panel.isMovableByWindowBackground = true
+                panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+                panel.contentViewController = hosting
+                panel.delegate = self
+
+                let defaults = UserDefaults.standard
+                if defaults.object(forKey: bubbleOriginXKey) != nil && defaults.object(forKey: bubbleOriginYKey) != nil {
+                    panel.setFrameOrigin(NSPoint(
+                        x: defaults.double(forKey: bubbleOriginXKey),
+                        y: defaults.double(forKey: bubbleOriginYKey)
+                    ))
+                } else if let screen = NSScreen.main?.visibleFrame {
+                    let x = screen.midX - 220
+                    let y = screen.minY + 34
+                    panel.setFrameOrigin(NSPoint(x: x, y: y))
+                }
+                self.liveBubblePanel = panel
+            }
+            liveBubblePanel?.orderFrontRegardless()
+        } else {
+            liveBubblePanel?.orderOut(nil)
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let panel = notification.object as? NSPanel, panel === liveBubblePanel else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Double(panel.frame.origin.x), forKey: bubbleOriginXKey)
+        defaults.set(Double(panel.frame.origin.y), forKey: bubbleOriginYKey)
+    }
+
     private func renderPiVoiceIcon(status: WatcherColorStatus, muted: Bool, wavePhase: Int) -> NSImage {
+        // Fixed 30x18 canvas prevents menu-bar jitter when speaking waves appear/disappear.
         let size = NSSize(width: 30, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
-            // Whole-icon status color shared by both π and the sideways curved speaker waves.
-            let iconColor: NSColor
+            let pulseAlpha: CGFloat
             switch status {
-            case .off:
-                iconColor = NSColor(calibratedWhite: 0.56, alpha: 0.92)
-            case .error:
-                iconColor = NSColor(calibratedRed: 0.96, green: 0.28, blue: 0.26, alpha: 1.0)
+            case .paraphrasing:
+                // Distinct smooth pulse while LFM3 summarizes/paraphrases thinking.
+                pulseAlpha = (wavePhase % 3 == 0) ? 1.0 : (wavePhase % 3 == 1 ? 0.68 : 0.44)
             case .warn:
-                iconColor = NSColor(calibratedRed: 0.96, green: 0.74, blue: 0.12, alpha: 1.0)
-            case .ready:
-                iconColor = NSColor(calibratedRed: 0.20, green: 0.80, blue: 0.36, alpha: 1.0)
-            case .speaking:
-                iconColor = NSColor(calibratedRed: 0.36, green: 0.64, blue: 1.00, alpha: 1.0)
+                // Gentle pulse if actively loading.
+                pulseAlpha = (wavePhase % 3 == 0) ? 1.0 : 0.72
+            default:
+                pulseAlpha = 1.0
             }
 
-            iconColor.setStroke()
+            let baseColor: NSColor
+            switch status {
+            case .off:
+                baseColor = NSColor(calibratedWhite: 0.56, alpha: 0.90)
+            case .error:
+                baseColor = NSColor(calibratedRed: 0.96, green: 0.28, blue: 0.26, alpha: 1.0)
+            case .warn:
+                baseColor = NSColor(calibratedRed: 0.96, green: 0.74, blue: 0.12, alpha: pulseAlpha)
+            case .ready:
+                baseColor = NSColor(calibratedRed: 0.20, green: 0.80, blue: 0.36, alpha: 1.0)
+            case .paraphrasing:
+                // Distinct indigo/periwinkle blue for thinking paraphrasing (no sound waves).
+                baseColor = NSColor(calibratedRed: 0.52, green: 0.56, blue: 1.00, alpha: pulseAlpha)
+            case .speaking:
+                // Bright sky blue for active spoken output (shows ))) speaker waves).
+                baseColor = NSColor(calibratedRed: 0.24, green: 0.64, blue: 1.00, alpha: 1.0)
+            }
 
-            // Left: warm, rounded serif π mark.
+            // Center π when quiet; shift left cleanly when ))) sound waves appear during speaking.
+            let showWaves = (status == .speaking && !muted)
+            let xOffset: CGFloat = showWaves ? 0.0 : 6.8
+
+            baseColor.setStroke()
+
             let topBar = NSBezierPath()
-            topBar.lineWidth = 2.1
+            topBar.lineWidth = 2.15
             topBar.lineCapStyle = .round
             topBar.lineJoinStyle = .round
-            topBar.move(to: NSPoint(x: 1.8, y: 12.2))
+            topBar.move(to: NSPoint(x: 1.8 + xOffset, y: 12.2))
             topBar.curve(
-                to: NSPoint(x: 13.4, y: 13.6),
-                controlPoint1: NSPoint(x: 4.5, y: 14.3),
-                controlPoint2: NSPoint(x: 9.8, y: 13.4)
+                to: NSPoint(x: 13.4 + xOffset, y: 13.6),
+                controlPoint1: NSPoint(x: 4.5 + xOffset, y: 14.3),
+                controlPoint2: NSPoint(x: 9.8 + xOffset, y: 13.4)
             )
             topBar.stroke()
 
             let leftStem = NSBezierPath()
-            leftStem.lineWidth = 2.1
+            leftStem.lineWidth = 2.15
             leftStem.lineCapStyle = .round
             leftStem.lineJoinStyle = .round
-            leftStem.move(to: NSPoint(x: 5.4, y: 13.3))
+            leftStem.move(to: NSPoint(x: 5.4 + xOffset, y: 13.3))
             leftStem.curve(
-                to: NSPoint(x: 4.1, y: 4.7),
-                controlPoint1: NSPoint(x: 5.3, y: 9.8),
-                controlPoint2: NSPoint(x: 4.8, y: 6.4)
+                to: NSPoint(x: 4.1 + xOffset, y: 4.7),
+                controlPoint1: NSPoint(x: 5.3 + xOffset, y: 9.8),
+                controlPoint2: NSPoint(x: 4.8 + xOffset, y: 6.4)
             )
-            leftStem.line(to: NSPoint(x: 3.0, y: 4.2))
+            leftStem.line(to: NSPoint(x: 3.0 + xOffset, y: 4.2))
             leftStem.stroke()
 
             let rightStem = NSBezierPath()
-            rightStem.lineWidth = 2.1
+            rightStem.lineWidth = 2.15
             rightStem.lineCapStyle = .round
             rightStem.lineJoinStyle = .round
-            rightStem.move(to: NSPoint(x: 10.0, y: 13.4))
+            rightStem.move(to: NSPoint(x: 10.0 + xOffset, y: 13.4))
             rightStem.curve(
-                to: NSPoint(x: 9.9, y: 6.2),
-                controlPoint1: NSPoint(x: 9.8, y: 10.5),
-                controlPoint2: NSPoint(x: 9.5, y: 7.9)
+                to: NSPoint(x: 9.9 + xOffset, y: 6.2),
+                controlPoint1: NSPoint(x: 9.8 + xOffset, y: 10.5),
+                controlPoint2: NSPoint(x: 9.5 + xOffset, y: 7.9)
             )
             rightStem.curve(
-                to: NSPoint(x: 12.9, y: 5.6),
-                controlPoint1: NSPoint(x: 10.3, y: 4.3),
-                controlPoint2: NSPoint(x: 12.1, y: 4.5)
+                to: NSPoint(x: 12.9 + xOffset, y: 5.6),
+                controlPoint1: NSPoint(x: 10.3 + xOffset, y: 4.3),
+                controlPoint2: NSPoint(x: 12.1 + xOffset, y: 4.5)
             )
             rightStem.stroke()
 
-            // Right: sideways curved speaker sound waves (3 concentric rightward arcs).
-            let waveCenter = NSPoint(x: 13.8, y: 9.0)
-            let radii: [CGFloat] = [4.4, 7.8, 11.2]
-            let startAngle: CGFloat = -40.0
-            let endAngle: CGFloat = 40.0
-
-            for (idx, radius) in radii.enumerated() {
-                let alpha: CGFloat
-                switch status {
-                case .off:
-                    alpha = (idx == 2) ? 0.35 : 0.90
-                case .speaking:
-                    // Gentle outward ripple synced to existing 300ms poll tick.
-                    alpha = (idx == wavePhase % 3) ? 1.0 : (idx == (wavePhase + 1) % 3 ? 0.68 : 0.38)
-                case .ready, .warn, .error:
-                    alpha = 1.0
+            if showWaves {
+                // Show sideways curved ))) waves ONLY while actively speaking.
+                let waveCenter = NSPoint(x: 13.8, y: 9.0)
+                let radii: [CGFloat] = [4.4, 7.8, 11.2]
+                for (idx, radius) in radii.enumerated() {
+                    let alpha: CGFloat = (idx == wavePhase % 3) ? 1.0 : (idx == (wavePhase + 1) % 3 ? 0.68 : 0.36)
+                    baseColor.withAlphaComponent(alpha).setStroke()
+                    let arc = NSBezierPath()
+                    arc.lineWidth = 1.9
+                    arc.lineCapStyle = .round
+                    arc.appendArc(
+                        withCenter: waveCenter,
+                        radius: radius,
+                        startAngle: -40.0,
+                        endAngle: 40.0,
+                        clockwise: false
+                    )
+                    arc.stroke()
                 }
-                iconColor.withAlphaComponent(iconColor.alphaComponent * alpha).setStroke()
-                let arc = NSBezierPath()
-                arc.lineWidth = 1.9
-                arc.lineCapStyle = .round
-                arc.appendArc(
-                    withCenter: waveCenter,
-                    radius: radius,
-                    startAngle: startAngle,
-                    endAngle: endAngle,
-                    clockwise: false
-                )
-                arc.stroke()
             }
 
             if muted {
                 let slash = NSBezierPath()
-                slash.lineWidth = 1.8
+                slash.lineWidth = 1.85
                 slash.lineCapStyle = .round
-                slash.move(to: NSPoint(x: 16.4, y: 3.4))
-                slash.line(to: NSPoint(x: 27.6, y: 14.6))
-                iconColor.setStroke()
+                slash.move(to: NSPoint(x: 2.2 + xOffset, y: 3.4))
+                slash.line(to: NSPoint(x: 14.0 + xOffset, y: 14.6))
+                baseColor.setStroke()
                 slash.stroke()
             }
+
             return true
         }
         image.isTemplate = false

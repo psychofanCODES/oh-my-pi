@@ -10,7 +10,18 @@
 import { settings } from "../config/settings";
 import { DEFAULT_LFM_MLX_HOST, DEFAULT_LFM_MLX_MODEL, DEFAULT_LFM_MLX_PORT } from "./lfm-daemon-module";
 import { ensureLfmRunning } from "./lfm-daemon-client";
-import { cfgCustomLfmAutoStart, cfgCustomLfmBackend, cfgCustomLfmIdleMinutes, safeGetCustom } from "./settings";
+import {
+	beginThinkingTransform,
+	isSpeechPriorityActive,
+	onSpeechPriorityStart,
+} from "./lfm-priority";
+import {
+	cfgCustomLfmAutoStart,
+	cfgCustomLfmBackend,
+	cfgCustomLfmIdleMinutes,
+	cfgCustomThinkingTransformEnabled,
+	safeGetCustom,
+} from "./settings";
 import { stripThinkForSpeech } from "./strip-think";
 
 export type ThinkingViewMode = "original" | "summary" | "paraphrase";
@@ -105,6 +116,13 @@ export async function requestThinkingTransform(
 	if (!trimmed) {
 		return { mode, status: "fallback", note: "No thinking text to transform — showing Original" };
 	}
+	const enabled = safeGetCustom(() => cfgCustomThinkingTransformEnabled.get(settings), true);
+	if (!enabled) {
+		return { mode, status: "fallback", note: "Thinking paraphrase is turned off — showing Original" };
+	}
+	if (isSpeechPriorityActive()) {
+		return { mode, status: "fallback", note: "Spoken reply has priority — click pill to retry" };
+	}
 	const key = cacheKey(trimmed, mode);
 	const cached = readLru(key);
 	if (cached) return cached;
@@ -140,12 +158,25 @@ export async function requestThinkingTransform(
 			enable_thinking: false,
 		});
 
+		const yieldController = new AbortController();
+		let yieldedToSpeech = false;
+		const unsubscribe = onSpeechPriorityStart(() => {
+			yieldedToSpeech = true;
+			yieldController.abort();
+		});
+		const endTransform = beginThinkingTransform();
+
 		const invoke = async (): Promise<ThinkingTransformResult | null> => {
+			if (yieldedToSpeech || isSpeechPriorityActive()) {
+				yieldedToSpeech = true;
+				return null;
+			}
+			const signal = AbortSignal.any([yieldController.signal, AbortSignal.timeout(timeoutMs)]);
 			const res = await fetchImpl(endpoint, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body,
-				signal: AbortSignal.timeout(timeoutMs),
+				signal,
 			});
 			if (!res.ok) return null;
 			const data = (await res.json()) as {
@@ -159,9 +190,12 @@ export async function requestThinkingTransform(
 
 		try {
 			let result = await invoke();
-			if (!result && ensureReady) {
+			if (!result && !yieldedToSpeech && ensureReady) {
 				const woke = await ensureReady(idleMinutes).catch(() => false);
-				if (woke) result = await invoke();
+				if (woke && !yieldedToSpeech) result = await invoke();
+			}
+			if (yieldedToSpeech || isSpeechPriorityActive()) {
+				return { mode, status: "fallback", note: "Yielded to spoken reply — click pill to retry" };
 			}
 			if (!result) {
 				return { mode, status: "fallback", note: FALLBACK_NOTE };
@@ -169,10 +203,13 @@ export async function requestThinkingTransform(
 			writeLru(key, result);
 			return result;
 		} catch {
+			if (yieldedToSpeech || yieldController.signal.aborted || isSpeechPriorityActive()) {
+				return { mode, status: "fallback", note: "Yielded to spoken reply — click pill to retry" };
+			}
 			if (ensureReady) {
 				try {
 					const woke = await ensureReady(idleMinutes).catch(() => false);
-					if (woke) {
+					if (woke && !yieldedToSpeech) {
 						const retry = await invoke();
 						if (retry) {
 							writeLru(key, retry);
@@ -183,7 +220,14 @@ export async function requestThinkingTransform(
 					// Fall through to Original fallback.
 				}
 			}
-			return { mode, status: "fallback", note: FALLBACK_NOTE };
+			return {
+				mode,
+				status: "fallback",
+				note: yieldedToSpeech ? "Yielded to spoken reply — click pill to retry" : FALLBACK_NOTE,
+			};
+		} finally {
+			unsubscribe();
+			endTransform();
 		}
 	})();
 

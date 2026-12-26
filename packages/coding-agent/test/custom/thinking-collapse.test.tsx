@@ -4,6 +4,7 @@ import { createRoot, type UiNode } from "@oh-my-pi/pi-tui";
 import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
+import { paintCollapsibleThinkingSection, thinkingContentHash } from "../../src/custom/thinking-ui";
 import "../../src/ui/styles/messages";
 
 const theme = loadThemeSync("dark");
@@ -78,7 +79,7 @@ describe("Gemini-style collapsible thinking", () => {
 		});
 	});
 
-	test("renders nearby non-overlapping [Original] [Summary] [Paraphrase] mouse hits and fallback note", () => {
+	test("renders nearby non-overlapping [Original] [Summary] [Paraphrase] mouse hits and fallback retry note", () => {
 		createRoot(dispose => {
 			const headerBlock = paintNode(
 				staticEnvironment(theme),
@@ -139,9 +140,45 @@ describe("Gemini-style collapsible thinking", () => {
 				80,
 			);
 			const fallbackText = fallbackBlock.rows.map(stripEscapes).join("\n");
-			expect(fallbackText).toContain("LFM3 unavailable — showing Original");
+			expect(fallbackText).toContain("LFM3 unavailable — showing Original · click pill to retry");
 			expect(fallbackText).toContain("Original reasoning body.");
 			dispose();
 		});
+	});
+
+	test("hides pills when transformEnabled is false and makes preview lines clickable", () => {
+		const rows: string[] = [];
+		const hits: Array<{ row: number; col: number; width: number; height: number; node: UiNode; act?: string }> = [];
+		const fakeNode = { kind: "col" } as unknown as UiNode;
+
+		paintCollapsibleThinkingSection({
+			node: fakeNode,
+			key: "k0",
+			term: { live: false, took: 2000, viewMode: "summary" },
+			theme,
+			width: 80,
+			pad: "  ",
+			plainStyle: true,
+			collapsed: true,
+			transformEnabled: false,
+			previewLines: 1,
+			bodyRows: ["First line", "Second line", "Third line"],
+			rows,
+			hits,
+		});
+
+		const text = rows.map(stripEscapes).join("\n");
+		expect(text).toContain("▸ Show thinking (2s)");
+		expect(text).not.toContain("[Summary]");
+		expect(text).not.toContain("[Paraphrase]");
+		expect(text).toContain("First line");
+		expect(text).toContain("+2 more lines");
+		expect(hits.filter(h => h.act === "toggle-thinking:k0").length).toBe(3); // header + preview line + more line
+	});
+
+	test("thinkingContentHash distinguishes partial streaming text from finalized text", () => {
+		const partial = thinkingContentHash("Step 1: check config");
+		const final = thinkingContentHash("Step 1: check config\nStep 2: verify live TUI.");
+		expect(partial).not.toBe(final);
 	});
 });

@@ -6,11 +6,14 @@ struct WatcherView: View {
     private let speedPresets: [Double] = [0.85, 1.0, 1.15]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             headerRow
             transportRow
             speedRow
+            voiceControlsCard
+            togglesRow
             transcriptCard
+            agentSwitcherRow
             infraStrip
             if let msg = store.statusMessage {
                 HStack(spacing: 6) {
@@ -34,9 +37,215 @@ struct WatcherView: View {
             footerRow
         }
         .padding(14)
-        .frame(width: 382)
+        .frame(width: 392)
         .background(.regularMaterial)
         .focusEffectDisabled()
+    }
+
+    private var voiceOptions: [VoiceOptionItem] {
+        if let list = store.state?.availableVoices, !list.isEmpty {
+            return list
+        }
+        return [
+            VoiceOptionItem(id: "hugh", label: "hugh"),
+            VoiceOptionItem(id: "easton", label: "easton"),
+            VoiceOptionItem(id: "delia", label: "delia"),
+            VoiceOptionItem(id: "harper", label: "harper"),
+            VoiceOptionItem(id: "edwin", label: "edwin"),
+            VoiceOptionItem(id: "miles", label: "miles"),
+        ]
+    }
+
+    private var voiceControlsCard: some View {
+        let mode = store.state?.voiceMode ?? "single"
+        let isDual = (mode == "dual")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Speaker")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 3) {
+                    HoverActionButton(
+                        role: .segmented,
+                        enabled: store.connected,
+                        active: !isDual,
+                        activeTint: Color(red: 0.24, green: 0.64, blue: 1.00),
+                        cornerRadius: 6,
+                        horizontalPadding: 9,
+                        height: 22,
+                        action: { store.updateVoiceConfig(voiceMode: "single") }
+                    ) {
+                        Text("1 Voice")
+                            .font(.system(size: 11, weight: !isDual ? .semibold : .medium))
+                    }
+                    HoverActionButton(
+                        role: .segmented,
+                        enabled: store.connected,
+                        active: isDual,
+                        activeTint: Color(red: 0.24, green: 0.64, blue: 1.00),
+                        cornerRadius: 6,
+                        horizontalPadding: 9,
+                        height: 22,
+                        action: { store.updateVoiceConfig(voiceMode: "dual") }
+                    ) {
+                        Text("2 Voices")
+                            .font(.system(size: 11, weight: isDual ? .semibold : .medium))
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7.5))
+            }
+
+            if !isDual {
+                let current = (store.state?.voiceSingle?.isEmpty == false ? store.state?.voiceSingle : nil) ?? store.state?.voice ?? "hugh"
+                voicePickerRow(title: "Narrator", selected: current, role: nil) { next in
+                    store.updateVoiceConfig(voiceSingle: next)
+                }
+            } else {
+                voicePickerRow(title: "Replies", selected: store.state?.voiceNotify ?? "delia", role: "notify") { next in
+                    store.updateVoiceConfig(voiceNotify: next)
+                }
+                voicePickerRow(title: "Explain", selected: store.state?.voiceExplain ?? "easton", role: "explain") { next in
+                    store.updateVoiceConfig(voiceExplain: next)
+                }
+                voicePickerRow(title: "Alerts", selected: store.state?.voiceAlert ?? "easton", role: "alert") { next in
+                    store.updateVoiceConfig(voiceAlert: next)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
+        )
+    }
+
+    private func voicePickerRow(
+        title: String,
+        selected: String,
+        role: String?,
+        onSelect: @escaping (String) -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 52, alignment: .leading)
+            Picker("", selection: Binding(
+                get: { selected },
+                set: { onSelect($0) }
+            )) {
+                ForEach(voiceOptions) { opt in
+                    Text(opt.label).tag(opt.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .disabled(!store.connected)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HoverActionButton(
+                role: .compact,
+                enabled: store.connected && !selected.isEmpty,
+                cornerRadius: 6,
+                horizontalPadding: 8,
+                height: 22,
+                action: { store.previewVoice(selected, role: role) }
+            ) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                    Text("Preview")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+            }
+        }
+    }
+
+    private var togglesRow: some View {
+        let paraphraseOn = store.state?.thinkingTransformEnabled ?? true
+        return HStack(spacing: 8) {
+            HoverActionButton(
+                role: .primary,
+                enabled: store.connected,
+                active: paraphraseOn,
+                activeTint: Color(red: 0.52, green: 0.56, blue: 1.00),
+                cornerRadius: 8,
+                height: 28,
+                expandWidth: true,
+                action: { store.updateVoiceConfig(thinkingTransformEnabled: !paraphraseOn) }
+            ) {
+                HStack(spacing: 5) {
+                    Image(systemName: paraphraseOn ? "sparkles" : "sparkles.slash")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(paraphraseOn ? "Paraphrase On" : "Paraphrase Off")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .help("Turn off if fast models swamp LFM3; spoken replies always take priority.")
+
+            HoverActionButton(
+                role: .primary,
+                enabled: true,
+                active: store.liveBubbleEnabled,
+                activeTint: Color(red: 0.24, green: 0.64, blue: 1.00),
+                cornerRadius: 8,
+                height: 28,
+                expandWidth: true,
+                action: { store.toggleLiveBubble() }
+            ) {
+                HStack(spacing: 5) {
+                    Image(systemName: store.liveBubbleEnabled ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(store.liveBubbleEnabled ? "Live Bubble On" : "Live Bubble Off")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .help("Show the 70% always-on-top bubble with the last 2 live sentences.")
+        }
+    }
+
+    private var agentSwitcherRow: some View {
+        HStack(spacing: 6) {
+            Text("Open")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            HoverActionButton(
+                role: .compact,
+                cornerRadius: 7,
+                horizontalPadding: 8,
+                height: 25,
+                expandWidth: true,
+                action: { store.launchAgentMode("coordinator") }
+            ) {
+                Text("Coordinator")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            HoverActionButton(
+                role: .compact,
+                cornerRadius: 7,
+                horizontalPadding: 8,
+                height: 25,
+                expandWidth: true,
+                action: { store.launchAgentMode("pm") }
+            ) {
+                Text("Project Mgr")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            HoverActionButton(
+                role: .compact,
+                cornerRadius: 7,
+                horizontalPadding: 8,
+                height: 25,
+                expandWidth: true,
+                action: { store.launchAgentMode("raw") }
+            ) {
+                Text("Direct Vibe")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+        }
     }
 
     private var headerRow: some View {
@@ -428,6 +637,7 @@ struct WatcherView: View {
             return "Waiting for omfl session"
         }
         if st.speaking { return "Speaking aloud right now" }
+        if st.thinkingTransforming == true { return "LFM3 paraphrasing thinking…" }
         if st.muted { return "Connected · Voice muted" }
         if let cwd = st.cwd, !cwd.isEmpty {
             let folder = (cwd as NSString).lastPathComponent
@@ -465,7 +675,8 @@ struct WatcherView: View {
         case .error: return Color(red: 0.96, green: 0.28, blue: 0.26)
         case .warn: return Color(red: 0.96, green: 0.74, blue: 0.12)
         case .ready: return Color(red: 0.20, green: 0.80, blue: 0.36)
-        case .speaking: return Color(red: 0.36, green: 0.64, blue: 1.00)
+        case .paraphrasing: return Color(red: 0.52, green: 0.56, blue: 1.00)
+        case .speaking: return Color(red: 0.24, green: 0.64, blue: 1.00)
         }
     }
 }

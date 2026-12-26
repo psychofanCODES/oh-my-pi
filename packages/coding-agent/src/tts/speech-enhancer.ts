@@ -30,12 +30,14 @@ import {
 	isLocalBackendInCooldown,
 	markLocalBackendFailure,
 } from "../custom/lfm-daemon-client";
+import { beginSpeechPriority } from "../custom/lfm-priority";
 import {
 	cfgCustomLfmAutoStart,
 	cfgCustomLfmBackend,
 	cfgCustomLfmIdleMinutes,
 	cfgCustomSpeechEnableThinking,
 	cfgCustomSpeechNonCoderPrompt,
+	cfgCustomSpeechRollingContext,
 	cfgCustomSpeechTimeoutMs,
 } from "../custom/settings";
 import { stripThinkForSpeech } from "../custom/strip-think";
@@ -53,6 +55,20 @@ const ANSWER_MAX_TOKENS = 1536;
 const REWRITE_TIMEOUT_MS = 6000;
 /** Bound block characters sent to the model (huge diffs/code dumps get elided). */
 const MAX_BLOCK_CHARS = 4000;
+/** Bound rolling context passed to 2B speech rewriter (NVIDIA Smart-Zone hygiene). */
+const MAX_ROLLING_CONTEXT_CHARS = 220;
+const ROLLING_CONTEXT_TTL_MS = 5 * 60 * 1000;
+
+function compactContextSnippet(spoken: string): string {
+	const cleaned = spoken
+		.replace(/\[pause(?::long)?\]/gi, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (cleaned.length <= MAX_ROLLING_CONTEXT_CHARS) return cleaned;
+	const slice = cleaned.slice(-MAX_ROLLING_CONTEXT_CHARS);
+	const boundary = slice.search(/[.!?]\s+/);
+	return boundary >= 0 && boundary < slice.length - 20 ? slice.slice(boundary + 2).trim() : slice.trim();
+}
 
 function isLoopbackProvider(model: { api: string; provider: string; baseUrl?: string }): boolean {
 	if (model.api === "local-inference" || model.provider === "local-mlx" || model.provider === "local-ollama") {
@@ -87,9 +103,15 @@ function extractText(content: AssistantMessage["content"]): string {
  */
 export class SpeechEnhancer {
 	#deps: SpeechEnhancerDeps;
+	#lastSpokenContext: { text: string; at: number } | null = null;
 
 	constructor(deps: SpeechEnhancerDeps) {
 		this.#deps = deps;
+	}
+
+	/** Drop any rolling spoken context (used on session reset or tests). */
+	resetContext(): void {
+		this.#lastSpokenContext = null;
 	}
 
 	/**
@@ -118,6 +140,7 @@ export class SpeechEnhancer {
 
 	async rewrite(block: string, signal?: AbortSignal): Promise<string | null> {
 		let activeLocalProvider: string | undefined;
+		let releasePriority: (() => void) | undefined;
 		try {
 			const { settings, registry, sessionId } = this.#deps;
 			// `@tiny` expands a configured `modelRoles.tiny` and otherwise falls
@@ -144,6 +167,8 @@ export class SpeechEnhancer {
 			if (local) {
 				activeLocalProvider = model.provider;
 				if (isLocalBackendInCooldown(model.provider)) return null;
+				// Spoken replies ALWAYS preempt optional thinking paraphrases on local LFM3.
+				releasePriority = beginSpeechPriority();
 				if (model.provider === "local-mlx" && cfgCustomLfmAutoStart.get(settings)) {
 					const ready = await ensureLfmRunning(cfgCustomLfmIdleMinutes.get(settings), signal);
 					if (!ready) return null;
@@ -154,6 +179,16 @@ export class SpeechEnhancer {
 			// Resolve metadata after getApiKey so the session-sticky credential is recorded first.
 			const metadata = this.#deps.metadataResolver?.(model.provider);
 			const bounded = boundBlock(block);
+			const useRollingContext = cfgCustomSpeechRollingContext.get(settings);
+			const freshContext =
+				useRollingContext &&
+				this.#lastSpokenContext !== null &&
+				Date.now() - this.#lastSpokenContext.at <= ROLLING_CONTEXT_TTL_MS
+					? this.#lastSpokenContext.text
+					: "";
+			const userMessage = freshContext
+				? `<recent_context>\n${freshContext}\n</recent_context>\n\n<current_reply>\n${bounded}\n</current_reply>`
+				: bounded;
 			const journal = journalCompletion(this.#deps.usageLedger, { purpose: "speech-rewrite", role: "tiny" });
 			const systemPrompt = cfgCustomSpeechNonCoderPrompt.get(settings) ? NON_CODER_SYSTEM_PROMPT : SYSTEM_PROMPT;
 			const enableThinking = local && cfgCustomSpeechEnableThinking.get(settings);
@@ -169,7 +204,7 @@ export class SpeechEnhancer {
 						model,
 						{
 							systemPrompt: [systemPrompt],
-							messages: [{ role: "user", content: bounded, timestamp: Date.now() }],
+							messages: [{ role: "user", content: userMessage, timestamp: Date.now() }],
 						},
 						{
 							apiKey: registry.resolver(model, sessionId),
@@ -200,7 +235,12 @@ export class SpeechEnhancer {
 			if (local) clearLocalBackendFailure(model.provider);
 			const rawText = extractText(response.content);
 			// Local small models may emit <think> even with disableReasoning; return null (mechanical fallback), never "".
-			return local ? stripThinkForSpeech(rawText) : rawText;
+			const cleaned = local ? stripThinkForSpeech(rawText) : rawText;
+			if (cleaned && cleaned.trim().length > 0) {
+				const snippet = compactContextSnippet(cleaned);
+				if (snippet) this.#lastSpokenContext = { text: snippet, at: Date.now() };
+			}
+			return cleaned;
 		} catch (error) {
 			if (!signal?.aborted) {
 				if (activeLocalProvider) markLocalBackendFailure(activeLocalProvider);
@@ -209,6 +249,8 @@ export class SpeechEnhancer {
 				});
 			}
 			return null;
+		} finally {
+			releasePriority?.();
 		}
 	}
 }
