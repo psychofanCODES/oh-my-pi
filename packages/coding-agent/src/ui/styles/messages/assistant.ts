@@ -37,7 +37,7 @@ import {
 	renderMarkdownFrame,
 	takeExtensionLinks,
 } from "@oh-my-pi/pi-tui/text/markdown/index";
-import { replaceTabs, wrap } from "@oh-my-pi/pi-tui/text/width";
+import { replaceTabs, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
@@ -49,6 +49,7 @@ import {
 	cfgCustomThinkingPreviewLines,
 	safeGetCustom,
 } from "../../../custom/settings";
+import type { ThinkingViewMode } from "../../../custom/thinking-transform";
 import { providerDisplayText } from "../../transcript/provider-text";
 import { terminalPaddingX } from "../terminal-padding";
 import { expandKeyLabel } from "../../keys/hints";
@@ -81,6 +82,9 @@ interface SectionTerm {
 	took?: number;
 	live?: boolean;
 	collapsible?: boolean;
+	viewMode?: ThinkingViewMode;
+	transformStatus?: "loading" | "ready" | "fallback";
+	transformNote?: string;
 }
 
 interface ErrorTerm {
@@ -321,18 +325,71 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 					: plainStyle
 						? theme.fg("muted", headerLabel)
 						: theme.fg("thinkingText", headerLabel);
+				const headerWidth = visibleWidth(headerLabel);
+				const padWidth = pad.length;
+				const currentMode: ThinkingViewMode = term.viewMode ?? "original";
+				const hoveredAct = cx.hovered(node)?.act;
+				const modeItems: readonly { id: ThinkingViewMode; label: string }[] = [
+					{ id: "original", label: "[Original]" },
+					{ id: "summary", label: "[Summary]" },
+					{ id: "paraphrase", label: "[Paraphrase]" },
+				];
+				const gapBetweenPills = 1;
+				const pillsTotalWidth =
+					modeItems.reduce((sum, item) => sum + visibleWidth(item.label), 0) +
+					gapBetweenPills * (modeItems.length - 1);
+				const inlinePills = padWidth + headerWidth + 3 + pillsTotalWidth <= cx.width;
+
 				hits.push({
 					row: rows.length,
-					col: 0,
-					width: cx.width,
+					col: padWidth,
+					width: headerWidth,
 					height: 1,
 					node,
 					act: toggleAct,
 				});
-				rows.push(`${pad}${headerText}`);
+
+				const renderPillsAt = (rowIdx: number, startCol: number): string => {
+					let cursorCol = startCol;
+					const parts: string[] = [];
+					for (let i = 0; i < modeItems.length; i++) {
+						const item = modeItems[i]!;
+						const act = `thinking-mode:${key}:${item.id}`;
+						const w = visibleWidth(item.label);
+						hits.push({
+							row: rowIdx,
+							col: cursorCol,
+							width: w,
+							height: 1,
+							node,
+							act,
+						});
+						const active = currentMode === item.id;
+						const hovered = hoveredAct === act;
+						parts.push(active || hovered ? theme.fg("accent", item.label) : theme.fg("dim", item.label));
+						cursorCol += w;
+						if (i < modeItems.length - 1) {
+							parts.push(" ");
+							cursorCol += gapBetweenPills;
+						}
+					}
+					return parts.join("");
+				};
+
+				if (inlinePills) {
+					const pillStartCol = padWidth + headerWidth + 3;
+					rows.push(`${pad}${headerText}   ${renderPillsAt(rows.length, pillStartCol)}`);
+				} else {
+					rows.push(`${pad}${headerText}`);
+					const pillRowIdx = rows.length;
+					rows.push(`${pad}${renderPillsAt(pillRowIdx, padWidth)}`);
+				}
 				rendered = true;
 			}
 			if (body) {
+				if (useCollapsible && !collapsed && term.transformStatus === "fallback" && term.transformNote) {
+					rows.push(`${pad}${theme.fg("dim", term.transformNote)}`);
+				}
 				const frame = markdownRows(body, cx, true);
 				if (useCollapsible && collapsed) {
 					const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 0));

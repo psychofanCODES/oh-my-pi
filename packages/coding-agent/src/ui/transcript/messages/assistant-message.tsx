@@ -38,6 +38,12 @@ import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
 import { settings } from "../../../config/settings";
 import { cfgCustomThinkingCollapsedByDefault, safeGetCustom } from "../../../custom/settings";
 import {
+	getCachedThinkingTransform,
+	requestThinkingTransform,
+	type ThinkingTransformResult,
+	type ThinkingViewMode,
+} from "../../../custom/thinking-transform";
+import {
 	computed,
 	effect,
 	For,
@@ -235,6 +241,11 @@ type Part =
 	| {
 			kind: "thinking";
 			text: string;
+			/** Untouched original thinking text, always preserved for Original / fallback. */
+			originalText: string;
+			viewMode: ThinkingViewMode;
+			transformStatus?: "loading" | "ready" | "fallback";
+			transformNote?: string;
 			marks?: readonly TspSpan[];
 			termChips?: readonly RichTextTermChip[];
 			live: boolean;
@@ -377,6 +388,12 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 	const clocks = new Map<number, ThinkingClock>();
 	/** Thinking sections a native terminal folded or opened, by content index. */
 	const toggled = signal<ReadonlyMap<number, boolean>>(new Map());
+	/** Selected thinking display mode per block; strictly defaults to `"original"`. */
+	const thinkingViewModes = signal<ReadonlyMap<number, ThinkingViewMode>>(new Map());
+	/** Per-block transient transform outcomes (loading / fallback / ready). */
+	const transformStates = new Map<string, ThinkingTransformResult>();
+	const loadingTransforms = new Set<string>();
+	const transformRevision = signal(0);
 	const flag = (value: Reactive<boolean> | undefined, fallback: boolean): boolean =>
 		value === undefined ? fallback : read(value);
 
@@ -434,6 +451,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 	const parts = computed((): ReadonlyMap<string, Part> => {
 		const out = new Map<string, Part>();
 		chartPicks();
+		transformRevision();
 		const current = reply();
 		if (!current) return out;
 		const { answer, displayed } = current;
@@ -467,6 +485,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 		}
 		const liveThought = live && tail !== undefined ? (hide ? tail : tailIndex) : -1;
 		const toggles = toggled();
+		const viewModes = thinkingViewModes();
 		const tokens = answer.usage.reasoningTokens ?? answer.usage.output;
 		const textRenderers = read(model.textRenderers) ?? [];
 		const thinkingRenderers = read(model.thinkingRenderers) ?? [];
@@ -484,14 +503,41 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			const thinkingLive = last === liveThought;
 			const shown = providerTextView(text, obfuscator, streaming, wireRefs);
 			const defaultCollapsed = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
+			const originalText = shown?.text ?? text;
+			const viewMode: ThinkingViewMode = viewModes.get(first) ?? "original";
+			let displayText = originalText;
+			let transformStatus: "loading" | "ready" | "fallback" | undefined;
+			let transformNote: string | undefined;
+			if (viewMode === "summary" || viewMode === "paraphrase") {
+				const stateKey = `${first}:${viewMode}`;
+				const cached = getCachedThinkingTransform(originalText, viewMode) ?? transformStates.get(stateKey);
+				if (cached?.status === "ready" && cached.text) {
+					displayText = cached.text;
+					transformStatus = "ready";
+				} else if (cached?.status === "fallback") {
+					displayText = originalText;
+					transformStatus = "fallback";
+					transformNote = cached.note ?? "LFM3 unavailable — showing Original";
+				} else if (loadingTransforms.has(stateKey)) {
+					displayText =
+						viewMode === "summary"
+							? "Summarizing thinking with local LFM3…"
+							: "Paraphrasing thinking with local LFM3…";
+					transformStatus = "loading";
+				}
+			}
 			out.set(`k${first}`, {
 				kind: "thinking",
-				text: shown?.text ?? text,
-				marks: shown?.marks,
-				termChips: shown?.termChips,
+				text: displayText,
+				originalText,
+				viewMode,
+				transformStatus,
+				transformNote,
+				marks: viewMode === "original" || transformStatus === "fallback" ? shown?.marks : undefined,
+				termChips: viewMode === "original" || transformStatus === "fallback" ? shown?.termChips : undefined,
 				live: thinkingLive,
-				stream: streaming,
-				collapsed: toggles.get(first) ?? (!expand && defaultCollapsed),
+				stream: streaming && viewMode === "original",
+				collapsed: toggles.get(first) ?? (!expand && !(native && thinkingLive) && defaultCollapsed),
 				collapsible: toggles.has(first) || defaultCollapsed,
 				tokens,
 				start,
@@ -733,6 +779,54 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			}}
 			term={() => ({ thinkingDots: thinkingDots() })}
 			onAction={(act, event) => {
+				if (act.startsWith("thinking-mode:")) {
+					const rest = act.slice("thinking-mode:".length);
+					const sep = rest.indexOf(":");
+					if (sep > 0) {
+						const rawKey = rest.slice(0, sep);
+						const requestedMode = rest.slice(sep + 1) as ThinkingViewMode;
+						if (
+							rawKey.startsWith("k") &&
+							(requestedMode === "original" ||
+								requestedMode === "summary" ||
+								requestedMode === "paraphrase")
+						) {
+							const index = Number(rawKey.slice(1));
+							if (Number.isInteger(index)) {
+								const nextModes = new Map(thinkingViewModes());
+								nextModes.set(index, requestedMode);
+								thinkingViewModes.set(nextModes);
+
+								if (requestedMode === "summary" || requestedMode === "paraphrase") {
+									// Open the block so the user immediately sees the chosen view.
+									const nextToggled = new Map(toggled());
+									nextToggled.set(index, false);
+									toggled.set(nextToggled);
+
+									const part = parts().get(rawKey);
+									if (part?.kind === "thinking" && part.originalText.trim()) {
+										const stateKey = `${index}:${requestedMode}`;
+										transformStates.delete(stateKey);
+										if (!getCachedThinkingTransform(part.originalText, requestedMode) && !loadingTransforms.has(stateKey)) {
+											loadingTransforms.add(stateKey);
+											transformRevision.set(transformRevision.peek() + 1);
+											void requestThinkingTransform(part.originalText, requestedMode).then(result => {
+												loadingTransforms.delete(stateKey);
+												transformStates.set(stateKey, result);
+												if (mounted) transformRevision.set(transformRevision.peek() + 1);
+											});
+										} else {
+											transformRevision.set(transformRevision.peek() + 1);
+										}
+									}
+								} else {
+									transformRevision.set(transformRevision.peek() + 1);
+								}
+							}
+						}
+					}
+					return;
+				}
 				if (act.startsWith("toggle-thinking:")) {
 					const rawKey = act.slice("toggle-thinking:".length);
 					if (rawKey.startsWith("k")) {
@@ -1084,6 +1178,9 @@ function ReplyPart(props: {
 					took: thinking()?.took,
 					live: live(),
 					collapsible: thinking()?.collapsible,
+					viewMode: thinking()?.viewMode ?? "original",
+					transformStatus: thinking()?.transformStatus,
+					transformNote: thinking()?.transformNote,
 				})}
 			>
 				{() =>
