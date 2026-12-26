@@ -17,14 +17,17 @@ final class WatcherStore: ObservableObject {
 
     @Published var isPinned: Bool = false
     @Published var isUiOpen: Bool = false
+    @Published var wavePhase: Int = 0
 
     private var pointer: ActiveSessionPointer?
     private var pollTask: Task<Void, Never>?
     private var lastInfraProbeAt: Date = .distantPast
+    private var lastIconSignature: String = ""
     private let session: URLSession
     private let pointerURL: URL
 
     var onStatusChange: ((WatcherColorStatus) -> Void)?
+    var onIconUpdate: ((WatcherColorStatus, Bool, Int) -> Void)?
     var onTogglePin: ((Bool) -> Void)?
 
     init() {
@@ -35,6 +38,10 @@ final class WatcherStore: ObservableObject {
         self.session = URLSession(configuration: cfg)
         self.pointerURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".omp/run/speech-watcher/active.json")
+    }
+
+    var isMuted: Bool {
+        state?.muted == true
     }
 
     var colorStatus: WatcherColorStatus {
@@ -152,7 +159,25 @@ final class WatcherStore: ObservableObject {
             await probeInfra()
         }
 
-        onStatusChange?(colorStatus)
+        if state?.speaking == true && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            wavePhase = (wavePhase + 1) % 3
+        } else if wavePhase != 0 {
+            wavePhase = 0
+        }
+
+        emitIconUpdate()
+    }
+
+    private func emitIconUpdate(force: Bool = false) {
+        let status = colorStatus
+        let muted = isMuted
+        let phase = (status == .speaking) ? wavePhase : 0
+        let sig = "\(status)-\(muted)-\(phase)"
+        if force || sig != lastIconSignature {
+            lastIconSignature = sig
+            onStatusChange?(status)
+            onIconUpdate?(status, muted, phase)
+        }
     }
 
     private func fetchState(from ptr: ActiveSessionPointer) async {
@@ -246,6 +271,7 @@ final class WatcherStore: ObservableObject {
                 self.lastError = nil
             }
             onStatusChange?(colorStatus)
+            emitIconUpdate()
             return true
         } catch {
             lastError = "Could not reach OMP session."
@@ -301,7 +327,7 @@ final class WatcherStore: ObservableObject {
             let ok = await postControl("/lfm/wake")
             statusMessage = ok ? "LFM3 wake requested." : "Open omfl first to wake LFM3."
             await probeInfra()
-            onStatusChange?(colorStatus)
+            emitIconUpdate()
         }
     }
 
@@ -311,7 +337,7 @@ final class WatcherStore: ObservableObject {
             _ = await postControl("/lfm/stop")
             statusMessage = "LFM3 stopped."
             await probeInfra()
-            onStatusChange?(colorStatus)
+            emitIconUpdate()
         }
     }
 
