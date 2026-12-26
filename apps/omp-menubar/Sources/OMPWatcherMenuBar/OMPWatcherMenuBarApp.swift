@@ -104,15 +104,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func renderPiVoiceIcon(status: WatcherColorStatus, muted: Bool, wavePhase: Int) -> NSImage {
         let size = NSSize(width: 30, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
-            // Left: warm, rounded serif π mark inspired by Pi Voice (adapts automatically to light/dark menu bar).
-            let piColor = NSColor.labelColor
-            piColor.setStroke()
+            // Whole-icon status color shared by both π and the sideways curved speaker waves.
+            let iconColor: NSColor
+            switch status {
+            case .off:
+                iconColor = NSColor(calibratedWhite: 0.56, alpha: 0.92)
+            case .error:
+                iconColor = NSColor(calibratedRed: 0.96, green: 0.28, blue: 0.26, alpha: 1.0)
+            case .warn:
+                iconColor = NSColor(calibratedRed: 0.96, green: 0.74, blue: 0.12, alpha: 1.0)
+            case .ready:
+                iconColor = NSColor(calibratedRed: 0.20, green: 0.80, blue: 0.36, alpha: 1.0)
+            case .speaking:
+                iconColor = NSColor(calibratedRed: 0.36, green: 0.64, blue: 1.00, alpha: 1.0)
+            }
 
+            iconColor.setStroke()
+
+            // Left: warm, rounded serif π mark.
             let topBar = NSBezierPath()
-            topBar.lineWidth = 2.0
+            topBar.lineWidth = 2.1
             topBar.lineCapStyle = .round
             topBar.lineJoinStyle = .round
-            topBar.move(to: NSPoint(x: 2.0, y: 12.2))
+            topBar.move(to: NSPoint(x: 1.8, y: 12.2))
             topBar.curve(
                 to: NSPoint(x: 13.4, y: 13.6),
                 controlPoint1: NSPoint(x: 4.5, y: 14.3),
@@ -121,77 +135,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             topBar.stroke()
 
             let leftStem = NSBezierPath()
-            leftStem.lineWidth = 2.0
+            leftStem.lineWidth = 2.1
             leftStem.lineCapStyle = .round
             leftStem.lineJoinStyle = .round
-            leftStem.move(to: NSPoint(x: 5.5, y: 13.3))
+            leftStem.move(to: NSPoint(x: 5.4, y: 13.3))
             leftStem.curve(
-                to: NSPoint(x: 4.2, y: 4.7),
-                controlPoint1: NSPoint(x: 5.4, y: 9.8),
-                controlPoint2: NSPoint(x: 4.9, y: 6.4)
+                to: NSPoint(x: 4.1, y: 4.7),
+                controlPoint1: NSPoint(x: 5.3, y: 9.8),
+                controlPoint2: NSPoint(x: 4.8, y: 6.4)
             )
-            leftStem.line(to: NSPoint(x: 3.1, y: 4.2))
+            leftStem.line(to: NSPoint(x: 3.0, y: 4.2))
             leftStem.stroke()
 
             let rightStem = NSBezierPath()
-            rightStem.lineWidth = 2.0
+            rightStem.lineWidth = 2.1
             rightStem.lineCapStyle = .round
             rightStem.lineJoinStyle = .round
-            rightStem.move(to: NSPoint(x: 10.1, y: 13.4))
+            rightStem.move(to: NSPoint(x: 10.0, y: 13.4))
             rightStem.curve(
-                to: NSPoint(x: 10.0, y: 6.2),
-                controlPoint1: NSPoint(x: 9.9, y: 10.5),
-                controlPoint2: NSPoint(x: 9.6, y: 7.9)
+                to: NSPoint(x: 9.9, y: 6.2),
+                controlPoint1: NSPoint(x: 9.8, y: 10.5),
+                controlPoint2: NSPoint(x: 9.5, y: 7.9)
             )
             rightStem.curve(
-                to: NSPoint(x: 13.0, y: 5.6),
-                controlPoint1: NSPoint(x: 10.4, y: 4.3),
-                controlPoint2: NSPoint(x: 12.2, y: 4.5)
+                to: NSPoint(x: 12.9, y: 5.6),
+                controlPoint1: NSPoint(x: 10.3, y: 4.3),
+                controlPoint2: NSPoint(x: 12.1, y: 4.5)
             )
             rightStem.stroke()
 
-            // Right: 3 rounded voice equalizer bars carrying live status color.
-            let barColor: NSColor
-            let barHeights: [CGFloat]
-            switch status {
-            case .off:
-                barColor = .systemGray
-                barHeights = [4.0, 6.5, 4.0]
-            case .error:
-                barColor = .systemRed
-                barHeights = [8.5, 8.5, 8.5]
-            case .warn:
-                barColor = .systemYellow
-                barHeights = [6.0, 9.5, 6.0]
-            case .ready:
-                barColor = .systemGreen
-                barHeights = [7.0, 12.0, 8.5]
-            case .speaking:
-                barColor = NSColor(calibratedRed: 0.54, green: 0.71, blue: 0.98, alpha: 1.0)
-                switch wavePhase % 3 {
-                case 1: barHeights = [12.0, 8.5, 13.0]
-                case 2: barHeights = [9.5, 13.0, 6.5]
-                default: barHeights = [7.5, 13.5, 9.5]
-                }
-            }
+            // Right: sideways curved speaker sound waves (3 concentric rightward arcs).
+            let waveCenter = NSPoint(x: 13.8, y: 9.0)
+            let radii: [CGFloat] = [4.4, 7.8, 11.2]
+            let startAngle: CGFloat = -40.0
+            let endAngle: CGFloat = 40.0
 
-            let barWidth: CGFloat = 2.4
-            let barXs: [CGFloat] = [16.6, 20.6, 24.6]
-            let midY: CGFloat = 9.0
-            barColor.setFill()
-            for (idx, x) in barXs.enumerated() {
-                let h = barHeights[idx]
-                let rect = NSRect(x: x, y: midY - h / 2.0, width: barWidth, height: h)
-                NSBezierPath(roundedRect: rect, xRadius: barWidth / 2.0, yRadius: barWidth / 2.0).fill()
+            for (idx, radius) in radii.enumerated() {
+                let alpha: CGFloat
+                switch status {
+                case .off:
+                    alpha = (idx == 2) ? 0.35 : 0.90
+                case .speaking:
+                    // Gentle outward ripple synced to existing 300ms poll tick.
+                    alpha = (idx == wavePhase % 3) ? 1.0 : (idx == (wavePhase + 1) % 3 ? 0.68 : 0.38)
+                case .ready, .warn, .error:
+                    alpha = 1.0
+                }
+                iconColor.withAlphaComponent(iconColor.alphaComponent * alpha).setStroke()
+                let arc = NSBezierPath()
+                arc.lineWidth = 1.9
+                arc.lineCapStyle = .round
+                arc.appendArc(
+                    withCenter: waveCenter,
+                    radius: radius,
+                    startAngle: startAngle,
+                    endAngle: endAngle,
+                    clockwise: false
+                )
+                arc.stroke()
             }
 
             if muted {
                 let slash = NSBezierPath()
-                slash.lineWidth = 1.6
+                slash.lineWidth = 1.8
                 slash.lineCapStyle = .round
-                slash.move(to: NSPoint(x: 16.0, y: 3.6))
-                slash.line(to: NSPoint(x: 27.8, y: 14.4))
-                piColor.setStroke()
+                slash.move(to: NSPoint(x: 16.4, y: 3.4))
+                slash.line(to: NSPoint(x: 27.6, y: 14.6))
+                iconColor.setStroke()
                 slash.stroke()
             }
             return true

@@ -323,11 +323,11 @@ struct WatcherView: View {
 
     private func swiftColor(for status: WatcherColorStatus) -> Color {
         switch status {
-        case .off: return .gray
-        case .error: return .red
-        case .warn: return .yellow
-        case .ready: return .green
-        case .speaking: return Color(red: 0.54, green: 0.71, blue: 0.98)
+        case .off: return Color(white: 0.56)
+        case .error: return Color(red: 0.96, green: 0.28, blue: 0.26)
+        case .warn: return Color(red: 0.96, green: 0.74, blue: 0.12)
+        case .ready: return Color(red: 0.20, green: 0.80, blue: 0.36)
+        case .speaking: return Color(red: 0.36, green: 0.64, blue: 1.00)
         }
     }
 }
