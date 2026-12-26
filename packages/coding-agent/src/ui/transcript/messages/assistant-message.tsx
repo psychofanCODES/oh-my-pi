@@ -483,6 +483,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			const streaming = live && last === tailIndex;
 			const thinkingLive = last === liveThought;
 			const shown = providerTextView(text, obfuscator, streaming, wireRefs);
+			const defaultCollapsed = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
 			out.set(`k${first}`, {
 				kind: "thinking",
 				text: shown?.text ?? text,
@@ -490,10 +491,8 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				termChips: shown?.termChips,
 				live: thinkingLive,
 				stream: streaming,
-				collapsed:
-					toggles.get(first) ??
-					(!thinkingLive && !expand && safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true)),
-				collapsible: toggles.has(first) || safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true),
+				collapsed: toggles.get(first) ?? (!expand && defaultCollapsed),
+				collapsible: toggles.has(first) || defaultCollapsed,
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,

@@ -2,8 +2,17 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Settings } from "../../src/config/settings";
 import { discoverDropInVoiceNames, isSafeVoiceStem } from "../../src/custom/custom-voices";
-import { classifySpeechCategory } from "../../src/custom/voice-router";
+import {
+	cfgCustomSpeechDynamicVoices,
+	cfgCustomSpeechVoice,
+	cfgCustomSpeechVoiceAlert,
+	cfgCustomSpeechVoiceExplain,
+	cfgCustomSpeechVoiceMode,
+	cfgCustomSpeechVoiceNotify,
+} from "../../src/custom/settings";
+import { classifySpeechCategory, resolveDynamicVoice } from "../../src/custom/voice-router";
 
 describe("classifySpeechCategory", () => {
 	test("respects explicit category override", () => {
@@ -23,6 +32,32 @@ describe("classifySpeechCategory", () => {
 	test("routes longer or multi-line explanations to explain", () => {
 		expect(classifySpeechCategory("First line.\nSecond line.")).toBe("explain");
 		expect(classifySpeechCategory("a".repeat(200))).toBe("explain");
+	});
+});
+
+describe("resolveDynamicVoice", () => {
+	test("uses single voice in 1-Voice mode", () => {
+		const s = Settings.isolated({
+			[cfgCustomSpeechVoiceMode.id]: "single",
+			[cfgCustomSpeechVoice.id]: "jarvis",
+			[cfgCustomSpeechVoiceNotify.id]: "delia",
+		});
+		expect(resolveDynamicVoice("All done.", s, "easton")).toBe("jarvis");
+		expect(resolveDynamicVoice("Error: boom", s, "easton")).toBe("jarvis");
+	});
+
+	test("routes by role in 2-Voice mode without silent override from custom.speech.voice", () => {
+		const s = Settings.isolated({
+			[cfgCustomSpeechVoiceMode.id]: "dual",
+			[cfgCustomSpeechDynamicVoices.id]: true,
+			[cfgCustomSpeechVoice.id]: "jarvis",
+			[cfgCustomSpeechVoiceNotify.id]: "delia",
+			[cfgCustomSpeechVoiceExplain.id]: "easton",
+			[cfgCustomSpeechVoiceAlert.id]: "arthur",
+		});
+		expect(resolveDynamicVoice("All done.", s, "easton")).toBe("delia");
+		expect(resolveDynamicVoice("Line one.\nLine two.", s, "delia")).toBe("easton");
+		expect(resolveDynamicVoice("Error: connection failed.", s, "delia")).toBe("arthur");
 	});
 });
 

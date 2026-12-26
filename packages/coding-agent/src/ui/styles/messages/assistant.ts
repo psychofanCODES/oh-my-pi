@@ -304,23 +304,30 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			const isLive = term.live === true;
 			const defaultCollapse = safeGetCustom(() => cfgCustomThinkingCollapsedByDefault.get(settings), true);
 			const plainStyle = safeGetCustom(() => cfgCustomThinkingPlainStyle.get(settings), true);
-			const useCollapsible = !isLive && (term.collapsible === true || defaultCollapse);
+			const useCollapsible = term.collapsible === true || defaultCollapse;
 			const collapsed = useCollapsible && (term.collapsed ?? defaultCollapse);
 			const pad = " ".repeat(terminalPaddingX());
+			const toggleAct = `toggle-thinking:${key}`;
+			const isHovered = cx.hovered(node)?.act === toggleAct;
 			// `ThinkingPart.took` is in milliseconds; convert to whole seconds.
 			const tookSeconds = typeof term.took === "number" && term.took > 0 ? Math.max(0, Math.round(term.took / 1000)) : 0;
-			const tookSuffix = tookSeconds > 0 ? ` for ${tookSeconds}s` : "";
+			const statusSuffix = isLive ? " · Thinking…" : tookSeconds > 0 ? ` (${tookSeconds}s)` : "";
 			if (useCollapsible && body) {
 				const chevron = collapsed ? "▸" : "▾";
-				const headerLabel = `${chevron} Thought${tookSuffix}`;
-				const headerText = plainStyle ? theme.fg("muted", headerLabel) : theme.fg("thinkingText", headerLabel);
+				const actionLabel = collapsed ? "Show thinking" : "Hide thinking";
+				const headerLabel = `${chevron} ${actionLabel}${statusSuffix}`;
+				const headerText = isHovered
+					? theme.fg("accent", headerLabel)
+					: plainStyle
+						? theme.fg("muted", headerLabel)
+						: theme.fg("thinkingText", headerLabel);
 				hits.push({
 					row: rows.length,
 					col: 0,
 					width: cx.width,
 					height: 1,
 					node,
-					act: `toggle-thinking:${key}`,
+					act: toggleAct,
 				});
 				rows.push(`${pad}${headerText}`);
 				rendered = true;
@@ -328,24 +335,27 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			if (body) {
 				const frame = markdownRows(body, cx, true);
 				if (useCollapsible && collapsed) {
-					const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 2));
+					const previewLines = Math.max(0, safeGetCustom(() => cfgCustomThinkingPreviewLines.get(settings), 0));
 					const shown = previewLines > 0 ? frame.rows.slice(0, previewLines) : [];
 					if (shown.length > 0) rows.push(...shown);
 					const hiddenCount = frame.rows.length - shown.length;
-					if (hiddenCount > 0) {
+					if (hiddenCount > 0 && previewLines > 0) {
 						hits.push({
 							row: rows.length,
 							col: 0,
 							width: cx.width,
 							height: 1,
 							node,
-							act: `toggle-thinking:${key}`,
+							act: toggleAct,
 						});
 						rows.push(
 							`${pad}${theme.fg("dim", `… +${hiddenCount} more ${hiddenCount === 1 ? "line" : "lines"} (click to expand)`)}`,
 						);
 					}
 					rendered = true;
+				} else if (useCollapsible) {
+					rows.push(...frame.rows);
+					rendered ||= frame.rows.length > 0;
 				} else {
 					streamed(frame, propsOf<{ stream: boolean }>(body).stream === true);
 					rendered ||= frame.rows.length > 0;

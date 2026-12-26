@@ -48,9 +48,11 @@ import { buildVoiceRuntimeOptions } from "../../custom/custom-voices";
 import {
 	cfgCustomLfmDaemonAction,
 	cfgCustomLfmIdleMinutes,
+	cfgCustomSpeechDynamicVoices,
 	cfgCustomSpeechVoice,
 	cfgCustomSpeechVoiceAlert,
 	cfgCustomSpeechVoiceExplain,
+	cfgCustomSpeechVoiceMode,
 	cfgCustomSpeechVoiceNotify,
 } from "../../custom/settings";
 import { createSettingsHost } from "../../config/settings-ui";
@@ -557,7 +559,7 @@ export class SelectorController {
 								runtimeOptions: new Map([
 									[cfgTodoBackend.id, this.#todoBackendOptions()],
 									[cfgCustomLfmDaemonAction.id, buildDaemonActionOptions(lfmStatus)],
-									[cfgCustomSpeechVoice.id, buildVoiceRuntimeOptions(true)],
+									[cfgCustomSpeechVoice.id, buildVoiceRuntimeOptions(false)],
 									[cfgCustomSpeechVoiceNotify.id, buildVoiceRuntimeOptions(false)],
 									[cfgCustomSpeechVoiceExplain.id, buildVoiceRuntimeOptions(false)],
 									[cfgCustomSpeechVoiceAlert.id, buildVoiceRuntimeOptions(false)],
@@ -943,6 +945,10 @@ export class SelectorController {
 	 * setting applies through handle listeners owned by the session and InteractiveMode.
 	 */
 	handleSettingChange(id: string, value: unknown): void {
+		if (id === cfgCustomSpeechVoiceMode.id && (value === "single" || value === "dual")) {
+			cfgCustomSpeechDynamicVoices.set(this.ctx.session.settings, value === "dual");
+			return;
+		}
 		if (id === cfgCustomLfmDaemonAction.id && typeof value === "string") {
 			void this.#runLfmDaemonAction(value);
 			return;

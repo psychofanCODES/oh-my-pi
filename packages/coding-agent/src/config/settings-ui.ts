@@ -21,6 +21,7 @@ import { cfgToolsRestrictedFolders } from "../tools/settings";
 import { cfgAuthUnpausedProviders } from "./model-settings";
 import { cfgSpotlightExperimentEnabled } from "../spotlight/settings";
 import { cfgLspLocalBinaries, cfgLspProjectConfig, cfgLspWorkspaceDiagnostics } from "../lsp/settings";
+import { cfgCustomSpeechDynamicVoices, cfgCustomSpeechVoiceMode } from "../custom/settings";
 import { cfgToolsTextToolCalls } from "../session/context-settings";
 import { nativeRendering } from "@oh-my-pi/pi-tui";
 import { terminalCapabilities } from "@oh-my-pi/pi-tui/driver/session";
@@ -57,6 +58,12 @@ const CONDITIONS: Record<string, () => boolean> = {
 	lspWorkspaceDiagnosticsNotProject: whenSettings(s => cfgLspWorkspaceDiagnostics.provenance(s) !== "project"),
 	// Off, nothing calls Spotlight, so the panel does not show it as a choice either.
 	spotlightEnabled: whenSettings(s => cfgSpotlightExperimentEnabled.get(s)),
+	customSpeechSingleVoice: whenSettings(
+		s => cfgCustomSpeechVoiceMode.get(s) === "single" || !cfgCustomSpeechDynamicVoices.get(s),
+	),
+	customSpeechDualVoices: whenSettings(
+		s => cfgCustomSpeechVoiceMode.get(s) === "dual" && cfgCustomSpeechDynamicVoices.get(s),
+	),
 };
 
 /** Resolves a {@link SubmenuOption.condition} name; an unknown name holds. */

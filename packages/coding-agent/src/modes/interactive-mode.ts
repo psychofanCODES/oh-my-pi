@@ -46,6 +46,8 @@ import chalk from "@oh-my-pi/pi-utils/chalk";
 
 import { requestSupervisedRestart } from "../cli/restart-supervisor";
 import { warmLfmOnStartup } from "../custom/lfm-daemon-client";
+import { cfgCustomLfmIdleMinutes, safeGetCustom } from "../custom/settings";
+import { type SpeechWatcherBridgeHandle, startSpeechWatcherBridge } from "../custom/speech-watcher-bridge";
 import type { CollabGuestLink } from "../collab/guest";
 import { CollabController } from "../collab/controller";
 import type { CollabHost } from "../collab/host";
@@ -1443,6 +1445,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (!guest) this.#syncTranscriptPresenters();
 	}
 	#streamPublisher: StreamPublisher | undefined;
+	#speechWatcherBridge: SpeechWatcherBridgeHandle | undefined;
 	#recorder: SessionRecorder | undefined;
 	#recorderStarting = false;
 
@@ -2638,6 +2641,16 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#syncVimStatus();
 		void this.#syncSessionPinned();
 		warmLfmOnStartup(this.settings);
+		try {
+			this.#speechWatcherBridge = startSpeechWatcherBridge({
+				vocalizer,
+				cwd: () => this.sessionManager.getCwd(),
+				getSessionId: () => this.sessionManager.getSessionId(),
+				idleMinutes: () => safeGetCustom(() => cfgCustomLfmIdleMinutes.get(this.settings), 15),
+			});
+		} catch (error) {
+			logger.debug("speech watcher bridge failed to start", { error: errorMessage(error) });
+		}
 		// Single side-effect point for title changes; registered before the init steps that can rename.
 		this.#eventBusUnsubscribers.push(
 			this.sessionManager.onPersistenceError(error => {
@@ -7034,6 +7047,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			this.showStatus("Still closing… (flushing memory backend / network)");
 		}, STILL_CLOSING_DELAY_MS);
 		try {
+			this.#speechWatcherBridge?.stop();
+			this.#speechWatcherBridge = undefined;
 			this.#streamPublisher?.dispose();
 			this.#streamPublisher = undefined;
 			await this.#recorder?.stop();

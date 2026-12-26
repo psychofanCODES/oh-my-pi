@@ -12,6 +12,7 @@ import {
 	cfgCustomSpeechVoice,
 	cfgCustomSpeechVoiceAlert,
 	cfgCustomSpeechVoiceExplain,
+	cfgCustomSpeechVoiceMode,
 	cfgCustomSpeechVoiceNotify,
 } from "./settings";
 
@@ -36,11 +37,10 @@ export function resolveDynamicVoice(
 	defaultVoice: string,
 	explicitCategory?: SpeechCategory,
 ): string {
-	// Explicit "Custom Voice Override" (e.g. "jarvis") always takes priority when set.
-	const override = cfgCustomSpeechVoice.get(settings).trim();
-	if (override) return override;
-	if (!cfgCustomSpeechDynamicVoices.get(settings)) {
-		return defaultVoice;
+	const singleMode =
+		cfgCustomSpeechVoiceMode.get(settings) === "single" || !cfgCustomSpeechDynamicVoices.get(settings);
+	if (singleMode) {
+		return cfgCustomSpeechVoice.get(settings).trim() || defaultVoice;
 	}
 	const category = classifySpeechCategory(text, explicitCategory);
 	if (category === "alert") {

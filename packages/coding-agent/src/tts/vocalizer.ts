@@ -56,8 +56,15 @@ import { createStreamingPlayer, DUCK_GAIN } from "./streaming-player";
 import { type TtsStreamHandle, ttsClient } from "./tts-client";
 
 import { resolveDynamicVoice, type SpeechCategory } from "../custom/voice-router";
-import { cfgCustomSpeechVoice } from "../custom/settings";
-import { cfgSpeechCloud, cfgSpeechEnabled, cfgSpeechEnhanced, cfgSpeechSpeed, cfgSpeechVoice } from "./settings";
+import {
+	cfgSpeechCloud,
+	cfgSpeechEnabled,
+	cfgSpeechEnhanced,
+	cfgSpeechMode,
+	cfgSpeechSpeed,
+	cfgSpeechVoice,
+	cfgTtsLocalSpeed,
+} from "./settings";
 
 /** Quiet time on the delta stream before the buffered partial is spoken. */
 const IDLE_FLUSH_MS = 1000;
@@ -67,6 +74,38 @@ const COALESCE_MIN_CHARS = 400;
 const MAX_REWRITES_IN_FLIGHT = 2;
 /** Skip LLM rewrite for overflow blocks once this many blocks are already waiting. */
 const MAX_REWRITE_BACKLOG = 2;
+/** Recent utterances kept in memory for menu-bar replay/rewind. */
+const MAX_HISTORY_UTTERANCES = 8;
+
+export type SpeechUtteranceRole = "answer" | "notify" | "alert";
+
+export interface SpeechChunkRecord {
+	index: number;
+	text: string;
+	voice: string;
+	durationMs?: number;
+}
+
+export interface SpeechUtteranceRecord {
+	id: number;
+	timestamp: number;
+	role: SpeechUtteranceRole;
+	speechMode: string;
+	chunks: SpeechChunkRecord[];
+}
+
+export interface SpeechWatcherSnapshot {
+	speaking: boolean;
+	muted: boolean;
+	speed: number;
+	voice: string;
+	speechMode: string;
+	utteranceId: number | null;
+	role: SpeechUtteranceRole;
+	activeChunkIndex: number;
+	chunks: SpeechChunkRecord[];
+	history: SpeechUtteranceRecord[];
+}
 
 /**
  * How long a cloud speech model that failed permanently (missing key, 4xx) is
@@ -141,6 +180,8 @@ interface EnhancedUtterance {
 	/** FIFO chain that pushes rewrite results in block order. */
 	order: Promise<void>;
 	handle: TtsStreamHandle | null;
+	/** Transcript record shown and controlled by the menu-bar watcher. */
+	record: SpeechUtteranceRecord;
 	/** Aborted by {@link Vocalizer.clear} (current or detached); gates every deferred step. */
 	abort: AbortController;
 }
@@ -170,6 +211,20 @@ export class Vocalizer {
 	#ducked = false;
 	/** Active scopes that suppress local TTS while another speech surface owns audio. */
 	#suspensions = 0;
+	/** User mute toggle from the menu-bar watcher. */
+	#muted = false;
+	/** Monotonic ID for spoken utterances tracked in history. */
+	#utteranceSeq = 0;
+	/** Recent utterances kept for transcript display and replay/rewind. */
+	#history: SpeechUtteranceRecord[] = [];
+	/** Record for the active mechanical-mode utterance. */
+	#mechanicalRecord: SpeechUtteranceRecord | null = null;
+	/** ID of the utterance currently selected/playing in the watcher. */
+	#activeRecordId: number | null = null;
+	/** Chunk index currently being played aloud (-1 when idle). */
+	#activeChunkIndex = -1;
+	/** Timers advancing `#activeChunkIndex` in sync with buffered audio duration. */
+	#chunkTimers = new Set<NodeJS.Timeout>();
 	/** Available rewrite slots; blocks queue when exhausted. */
 	#rewriteSlots = MAX_REWRITES_IN_FLIGHT;
 	#slotWaiters: Array<() => void> = [];
@@ -226,7 +281,9 @@ export class Vocalizer {
 	 */
 	pushDelta(text: string): void {
 		const speechSettings = this.#modelSource?.settings ?? settings;
-		if (!this.enforceProviderPolicy() || this.#suspensions > 0 || !cfgSpeechEnabled.get(speechSettings)) return;
+		if (!this.enforceProviderPolicy() || this.#suspensions > 0 || this.#muted || !cfgSpeechEnabled.get(speechSettings)) {
+			return;
+		}
 		if (!text) return;
 		if (this.#enhanced || (!this.#speakable && this.#enhancer && cfgSpeechEnhanced.get(speechSettings))) {
 			this.#pushEnhanced(text);
@@ -273,6 +330,7 @@ export class Vocalizer {
 		if (speakable) this.#pushSegments(speakable.flush());
 		this.#handle?.end();
 		this.#handle = null;
+		this.#mechanicalRecord = null;
 	}
 
 	/**
@@ -299,13 +357,90 @@ export class Vocalizer {
 	 */
 	clear(): void {
 		this.#clearIdleTimer();
+		this.#clearChunkTimers();
+		this.#activeChunkIndex = -1;
 		this.#enhanced = null;
 		this.#speakable = null;
 		this.#handle = null;
+		this.#mechanicalRecord = null;
 		for (const abort of this.#liveAborts) abort.abort();
 		this.#liveAborts.clear();
 		for (const player of this.#livePlayers) player.stop();
 		this.#livePlayers.clear();
+	}
+
+	/** Snapshot of current speech state and recent utterances for the menu-bar watcher. */
+	getWatcherSnapshot(): SpeechWatcherSnapshot {
+		const speechSettings = this.#modelSource?.settings ?? settings;
+		const record =
+			(this.#activeRecordId !== null ? this.#history.find(item => item.id === this.#activeRecordId) : undefined) ??
+			this.#history.at(-1);
+		const lastChunkVoice =
+			(this.#activeChunkIndex >= 0 ? record?.chunks[this.#activeChunkIndex]?.voice : undefined) ??
+			record?.chunks.at(-1)?.voice;
+		const defaultVoice = cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+		return {
+			speaking: this.isSpeaking(),
+			muted: this.#muted,
+			speed: cfgSpeechSpeed.get(speechSettings),
+			voice: lastChunkVoice ?? resolveDynamicVoice("", speechSettings, defaultVoice),
+			speechMode: cfgSpeechMode.get(speechSettings),
+			utteranceId: record?.id ?? null,
+			role: record?.role ?? "answer",
+			activeChunkIndex: this.#activeChunkIndex,
+			chunks: record ? record.chunks.map(chunk => ({ ...chunk })) : [],
+			history: [...this.#history]
+				.reverse()
+				.map(item => ({ ...item, chunks: item.chunks.map(chunk => ({ ...chunk })) })),
+		};
+	}
+
+	/** Toggle mute; muting stops active playback immediately. */
+	setMuted(muted: boolean): boolean {
+		this.#muted = muted;
+		if (muted) this.clear();
+		return this.#muted;
+	}
+
+	/** Replay a recorded utterance (or slice starting at `fromIndex`) without re-running LFM3 rewriting. */
+	replay(options?: { utteranceId?: number; fromIndex?: number }): boolean {
+		const target =
+			options?.utteranceId !== undefined
+				? this.#history.find(item => item.id === options.utteranceId && item.chunks.length > 0)
+				: [...this.#history].reverse().find(item => item.chunks.length > 0);
+		if (!target || target.chunks.length === 0) return false;
+		const startIndex = Math.max(0, Math.min(Math.floor(options?.fromIndex ?? 0), target.chunks.length - 1));
+		const slice = target.chunks.slice(startIndex);
+		this.clear();
+		this.#activeRecordId = target.id;
+		this.#activeChunkIndex = startIndex;
+		const abort = new AbortController();
+		this.#liveAborts.add(abort);
+		const handle = this.#openSession(abort, target, startIndex);
+		for (const chunk of slice) handle.push(chunk.text, chunk.voice);
+		handle.end();
+		return true;
+	}
+
+	/** Step back by `steps` sentences/chunks in the current or latest spoken reply and replay from there. */
+	rewind(steps = 1): boolean {
+		const target =
+			(this.#activeRecordId !== null
+				? this.#history.find(item => item.id === this.#activeRecordId && item.chunks.length > 0)
+				: undefined) ?? [...this.#history].reverse().find(item => item.chunks.length > 0);
+		if (!target || target.chunks.length === 0) return false;
+		const baseIndex = this.#activeChunkIndex >= 0 ? this.#activeChunkIndex : target.chunks.length - 1;
+		const fromIndex = Math.max(0, baseIndex - Math.max(1, Math.floor(steps)));
+		return this.replay({ utteranceId: target.id, fromIndex });
+	}
+
+	/** Update both speech and local TTS speeds (clamped to the worker's 0.8–1.3 range). */
+	setSpeed(speed: number): number {
+		const clamped = Math.round(Math.min(1.3, Math.max(0.8, speed)) * 100) / 100;
+		const speechSettings = this.#modelSource?.settings ?? settings;
+		cfgSpeechSpeed.set(speechSettings, clamped);
+		cfgTtsLocalSpeed.set(speechSettings, clamped);
+		return clamped;
 	}
 
 	/**
@@ -362,6 +497,7 @@ export class Vocalizer {
 	#newEnhancedUtterance(): EnhancedUtterance {
 		const abort = new AbortController();
 		this.#liveAborts.add(abort);
+		const record = this.#createUtteranceRecord(this.#pendingCategory);
 		return {
 			blocks: new BlockAccumulator(),
 			speakable: new SpeakableStream(),
@@ -370,8 +506,36 @@ export class Vocalizer {
 			dispatchedFirst: false,
 			order: Promise.resolve(),
 			handle: null,
+			record,
 			abort,
 		};
+	}
+
+	#createUtteranceRecord(category?: SpeechCategory): SpeechUtteranceRecord {
+		const speechSettings = this.#modelSource?.settings ?? settings;
+		const role: SpeechUtteranceRole = category === "alert" ? "alert" : category === "notify" ? "notify" : "answer";
+		const record: SpeechUtteranceRecord = {
+			id: ++this.#utteranceSeq,
+			timestamp: Date.now(),
+			role,
+			speechMode: cfgSpeechMode.get(speechSettings),
+			chunks: [],
+		};
+		this.#history.push(record);
+		if (this.#history.length > MAX_HISTORY_UTTERANCES) {
+			this.#history.splice(0, this.#history.length - MAX_HISTORY_UTTERANCES);
+		}
+		this.#activeRecordId = record.id;
+		return record;
+	}
+
+	#recordChunk(record: SpeechUtteranceRecord, text: string, voice: string): void {
+		record.chunks.push({ index: record.chunks.length, text, voice });
+	}
+
+	#clearChunkTimers(): void {
+		for (const timer of this.#chunkTimers) clearTimeout(timer);
+		this.#chunkTimers.clear();
 	}
 
 	/**
@@ -398,12 +562,14 @@ export class Vocalizer {
 			const spoken = rewritten ?? block;
 			const segments = utterance.speakable.push(spoken.endsWith("\n") ? spoken : `${spoken}\n`);
 			if (segments.length === 0) return;
-			if (!utterance.handle) utterance.handle = this.#openSession(utterance.abort);
+			if (!utterance.handle) utterance.handle = this.#openSession(utterance.abort, utterance.record, 0);
 			const speechSettings = this.#modelSource?.settings ?? settings;
-			const defaultVoice =
-				cfgCustomSpeechVoice.get(speechSettings).trim() || cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+			const defaultVoice = cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
 			const blockVoice = resolveDynamicVoice(spoken, speechSettings, defaultVoice, category);
-			for (const segment of segments) utterance.handle.push(segment, blockVoice);
+			for (const segment of segments) {
+				this.#recordChunk(utterance.record, segment, blockVoice);
+				utterance.handle.push(segment, blockVoice);
+			}
 		});
 	}
 
@@ -448,13 +614,15 @@ export class Vocalizer {
 		if (!this.#handle) {
 			const abort = new AbortController();
 			this.#liveAborts.add(abort);
-			this.#handle = this.#openSession(abort);
+			this.#mechanicalRecord = this.#createUtteranceRecord(this.#pendingCategory);
+			this.#handle = this.#openSession(abort, this.#mechanicalRecord, 0);
 		}
+		const record = this.#mechanicalRecord ?? this.#createUtteranceRecord(this.#pendingCategory);
 		const speechSettings = this.#modelSource?.settings ?? settings;
-		const defaultVoice =
-			cfgCustomSpeechVoice.get(speechSettings).trim() || cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
+		const defaultVoice = cfgSpeechVoice.get(speechSettings) || DEFAULT_TTS_VOICE;
 		for (const segment of segments) {
 			const voice = resolveDynamicVoice(segment, speechSettings, defaultVoice, this.#pendingCategory);
+			this.#recordChunk(record, segment, voice);
 			this.#handle.push(segment, voice);
 		}
 	}
@@ -463,11 +631,10 @@ export class Vocalizer {
 	 * Open a streaming-synthesis session and chain its playback after any
 	 * prior utterance's, so sequential utterances never overlap.
 	 */
-	#openSession(abort: AbortController): TtsStreamHandle {
+	#openSession(abort: AbortController, record?: SpeechUtteranceRecord, startIndex = 0): TtsStreamHandle {
 		const source = this.#modelSource;
 		const sessionSettings = source?.settings ?? settings;
-		const voice =
-			cfgCustomSpeechVoice.get(sessionSettings).trim() || cfgSpeechVoice.get(sessionSettings) || DEFAULT_TTS_VOICE;
+		const voice = cfgSpeechVoice.get(sessionSettings) || DEFAULT_TTS_VOICE;
 		const speed = cfgSpeechSpeed.get(sessionSettings);
 		const now = Date.now();
 		const chain = source
@@ -495,7 +662,7 @@ export class Vocalizer {
 		this.#livePlayers.add(player);
 		this.#chain = this.#chain.then(async () => {
 			try {
-				await this.#play(handle, player, abort.signal);
+				await this.#play(handle, player, abort.signal, record, startIndex);
 			} finally {
 				this.#liveAborts.delete(abort);
 				this.#livePlayers.delete(player);
@@ -526,25 +693,63 @@ export class Vocalizer {
 	}
 
 	/** Feed each synthesized segment into the player in arrival order; abort stops it. */
-	async #play(handle: TtsStreamHandle, player: VocalizerPlayer, signal: AbortSignal): Promise<void> {
+	async #play(
+		handle: TtsStreamHandle,
+		player: VocalizerPlayer,
+		signal: AbortSignal,
+		record?: SpeechUtteranceRecord,
+		startIndex = 0,
+	): Promise<void> {
 		let started = false;
+		let playbackStartMs = 0;
+		let scheduledMs = 0;
 		try {
 			for await (const chunk of handle.chunks) {
 				if (signal.aborted) break;
 				if (!started) {
 					player.start(chunk.sampleRate);
+					playbackStartMs = Date.now();
 					started = true;
+				}
+				const absIndex = startIndex + chunk.index;
+				const durMs = chunk.sampleRate > 0 ? Math.round((chunk.pcm.length / chunk.sampleRate) * 1000) : 0;
+				if (record) {
+					this.#activeRecordId = record.id;
+					const existing = record.chunks[absIndex];
+					if (existing) existing.durationMs = durMs;
+					const delayMs = Math.max(0, playbackStartMs + scheduledMs - Date.now());
+					if (delayMs === 0) {
+						this.#activeChunkIndex = absIndex;
+					} else {
+						const timer = setTimeout(() => {
+							this.#chunkTimers.delete(timer);
+							if (!signal.aborted && this.#activeRecordId === record.id) {
+								this.#activeChunkIndex = absIndex;
+							}
+						}, delayMs);
+						timer.unref?.();
+						this.#chunkTimers.add(timer);
+					}
+					scheduledMs += durMs;
 				}
 				player.write(chunk.pcm);
 			}
 			if (started && !signal.aborted) {
 				await player.end();
+				this.#clearChunkTimers();
+				if (record && this.#activeRecordId === record.id) {
+					this.#activeChunkIndex = -1;
+				}
 				return;
 			}
 		} catch (error) {
 			logger.debug("vocalizer: stream failed", {
 				error: error instanceof Error ? error.message : String(error),
 			});
+		}
+		this.#clearChunkTimers();
+		if (record && this.#activeRecordId === record.id && !signal.aborted) {
+			this.#activeChunkIndex = -1;
 		}
 		player.stop();
 	}

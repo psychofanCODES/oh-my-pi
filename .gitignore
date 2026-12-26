@@ -31,6 +31,10 @@ target/
 # OS
 *.tmp
 # Bun compile temp artifacts, left in cwd if a `Bun.build({ compile })` run is killed mid-write
+
+# Native macOS menu-bar watcher build outputs
+apps/omp-menubar/.build/
+apps/omp-menubar/dist.noindex/
 *.bun-build
 .DS_Store
 

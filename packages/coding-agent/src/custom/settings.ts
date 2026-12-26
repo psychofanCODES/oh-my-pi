@@ -126,17 +126,20 @@ export const cfgCustomSpeechTimeoutMs = register({
 	},
 });
 
-export const cfgCustomSpeechVoice = register({
-	id: "custom.speech.voice",
-	type: "string",
-	default: "",
+export const cfgCustomSpeechVoiceMode = register({
+	id: "custom.speech.voiceMode",
+	type: "enum",
+	values: ["single", "dual"] as const,
+	default: "dual",
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
-		label: "Custom Voice Override",
-		description:
-			"Optional drop-in Phonon voice override (for example 'jarvis' after placing jarvis.safetensors in voices/). Empty uses default.",
-		options: "runtime",
+		label: "Voice Setup",
+		description: "Choose 1 voice for everything, or 2 voices assigned by role (notifications, explanations, alerts).",
+		options: [
+			{ value: "single", label: "1 Voice (Same voice for everything)" },
+			{ value: "dual", label: "2 Voices (Assign voices by role)" },
+		],
 	},
 });
 
@@ -144,11 +147,19 @@ export const cfgCustomSpeechDynamicVoices = register({
 	id: "custom.speech.dynamicVoices",
 	type: "boolean",
 	default: true,
+});
+
+export const cfgCustomSpeechVoice = register({
+	id: "custom.speech.voice",
+	type: "string",
+	default: "",
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
-		label: "Dynamic Male/Female Voices",
-		description: "Use a female voice for short notifications and a male voice for explanations, errors, and warnings.",
+		label: "Voice (1-Voice Mode)",
+		description: "Voice used for all spoken replies when Voice Setup is set to 1 Voice (empty uses Speech Vocalization Voice).",
+		condition: "customSpeechSingleVoice",
+		options: "runtime",
 	},
 });
 
@@ -159,8 +170,9 @@ export const cfgCustomSpeechVoiceNotify = register({
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
-		label: "Notification Voice",
-		description: "Voice for short notifications, confirmations, and status pings.",
+		label: "Role: Short Replies & Confirmations",
+		description: "Voice for short notifications, confirmations, and status pings (2-Voice Mode).",
+		condition: "customSpeechDualVoices",
 		options: "runtime",
 	},
 });
@@ -172,8 +184,9 @@ export const cfgCustomSpeechVoiceExplain = register({
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
-		label: "Explanation Voice",
-		description: "Voice for longer explanations, walkthroughs, and tables.",
+		label: "Role: Explanations, Walkthroughs & Tables",
+		description: "Voice for longer explanations, walkthroughs, and tables (2-Voice Mode).",
+		condition: "customSpeechDualVoices",
 		options: "runtime",
 	},
 });
@@ -185,8 +198,9 @@ export const cfgCustomSpeechVoiceAlert = register({
 	ui: {
 		tab: "custom",
 		group: "Speech & Voices",
-		label: "Alert Voice",
-		description: "Voice for errors, failures, and warnings.",
+		label: "Role: Alerts, Warnings & Errors",
+		description: "Voice for errors, failures, and warnings (2-Voice Mode).",
+		condition: "customSpeechDualVoices",
 		options: "runtime",
 	},
 });
@@ -212,19 +226,19 @@ export const cfgCustomThinkingCollapsedByDefault = register({
 		group: "Thinking Blocks",
 		label: "Collapse Thinking by Default",
 		description:
-			"Collapse main-model thinking blocks to a short preview by default. Click the header or press the toggle hotkey to open/close.",
+			"Fold main-model thinking blocks behind a clickable '▸ Show thinking' / '▾ Hide thinking' control while streaming and when finished.",
 	},
 });
 
 export const cfgCustomThinkingPreviewLines = register({
 	id: "custom.thinking.previewLines",
 	type: "number",
-	default: 2,
+	default: 0,
 	ui: {
 		tab: "custom",
 		group: "Thinking Blocks",
 		label: "Collapsed Preview Lines",
-		description: "How many lines of a collapsed main-model thinking block to show under the header.",
+		description: "How many lines of a folded thinking block to peek under '▸ Show thinking' (0 = clean Gemini-style toggle).",
 		options: [
 			{ value: "0", label: "Header only (0 lines)" },
 			{ value: "1", label: "1 line" },
