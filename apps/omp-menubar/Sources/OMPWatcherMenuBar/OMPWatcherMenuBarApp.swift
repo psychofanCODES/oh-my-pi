@@ -65,6 +65,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func popoverDidShow(_ notification: Notification) {
+        // Ensure hover states fire immediately even while Terminal keeps keyboard focus.
+        popover.contentViewController?.view.window?.acceptsMouseMovedEvents = true
+        popover.contentViewController?.view.window?.makeFirstResponder(nil)
+    }
+
     func popoverDidClose(_ notification: Notification) {
         if !store.isPinned {
             store.setUiVisible(false)
@@ -87,6 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 panel.isFloatingPanel = true
                 panel.level = .floating
                 panel.hidesOnDeactivate = false
+                panel.acceptsMouseMovedEvents = true
+                panel.isMovableByWindowBackground = true
                 panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
                 panel.contentViewController = NSHostingController(rootView: WatcherView(store: store))
                 panel.delegate = self
