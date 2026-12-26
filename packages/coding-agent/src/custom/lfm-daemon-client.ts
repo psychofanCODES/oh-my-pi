@@ -146,6 +146,43 @@ export async function ensureLfmRunning(idleMinutes = 15, signal?: AbortSignal): 
 	}
 }
 
+export const COMPOSE_WAKE_THROTTLE_MS = 60_000;
+let lastComposeWakeAt = 0;
+
+export function resetComposeWakeThrottle(): void {
+	lastComposeWakeAt = 0;
+}
+
+export function shouldWakeLfmForDraft(previousDraft: string | undefined, nextDraft: string): boolean {
+	if ((previousDraft ?? "").trim() !== "") return false;
+	const trimmed = nextDraft.trim();
+	if (trimmed === "") return false;
+	if (trimmed.startsWith("!")) return false;
+	return true;
+}
+
+export function wakeLfmOnCompose(
+	settings: Settings,
+	options?: {
+		starter?: (idleMinutes: number) => Promise<boolean>;
+		now?: () => number;
+		throttleMs?: number;
+	},
+): boolean {
+	const backend = safeGetCustom(() => cfgCustomLfmBackend.get(settings), "mlx");
+	if (backend !== "mlx") return false;
+	const autoStart = safeGetCustom(() => cfgCustomLfmAutoStart.get(settings), true);
+	if (!autoStart) return false;
+	const nowMs = (options?.now ?? Date.now)();
+	const throttleMs = options?.throttleMs ?? COMPOSE_WAKE_THROTTLE_MS;
+	if (lastComposeWakeAt > 0 && nowMs - lastComposeWakeAt < throttleMs) return false;
+	lastComposeWakeAt = nowMs;
+	const idleMinutes = safeGetCustom(() => cfgCustomLfmIdleMinutes.get(settings), 15);
+	const starter = options?.starter ?? ensureLfmRunning;
+	void starter(idleMinutes).catch(() => {});
+	return true;
+}
+
 export function warmLfmOnStartup(
 	settings: Settings,
 	starter: (idleMinutes: number) => Promise<boolean> = ensureLfmRunning,

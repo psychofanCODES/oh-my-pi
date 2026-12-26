@@ -35,6 +35,7 @@ import { formatModelRoleAlias, roleCandidatePool } from "../../config/model-role
 import { cfgCycleOrder } from "../../config/model-settings";
 import { isSettingsInitialized, settings } from "../../config/settings";
 import { parseFileSlashInvocation, renderFileSlashCommand } from "../../extensibility/slash-commands";
+import { shouldWakeLfmForDraft, wakeLfmOnCompose } from "../../custom/lfm-daemon-client";
 import { InternalUrlRouter, resolveLocalRoot } from "../../internal-urls";
 import { agentMesh } from "../../irc/mesh";
 import { invokeSkillCommandFromText, isKnownSkillCommand } from "../../modes/skill-command";
@@ -1389,12 +1390,16 @@ export class InputController {
 	/** Every draft change (typing, paste, programmatic set): mode flags, connection prewarm, idle maintenance. */
 	#onDraftChange(text: string): void {
 		if (text === this.#draftText) return;
-		const wasComposing = (this.#draftText ?? "").trim() !== "";
-		const wasExcluded = excludedShellRun(this.#draftText ?? "");
+		const prevDraft = this.#draftText;
+		const wasComposing = (prevDraft ?? "").trim() !== "";
+		const wasExcluded = excludedShellRun(prevDraft ?? "");
 		this.#draftText = text;
 		// Typing signals an imminent turn; refresh the API connection now so
 		// the handshake overlaps composition instead of delaying the send.
 		if (text) this.ctx.session.prewarmModelConnection();
+		if (shouldWakeLfmForDraft(prevDraft, text)) {
+			wakeLfmOnCompose(this.ctx.settings);
+		}
 		if (wasComposing !== (text.trim() !== "")) this.ctx.syncIdleMaintenanceView();
 		const wasBashMode = this.ctx.isBashMode;
 		const wasPythonMode = this.ctx.isPythonMode;
