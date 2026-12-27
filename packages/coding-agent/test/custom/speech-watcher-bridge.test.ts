@@ -7,6 +7,7 @@ import type { SpeechWatcherSnapshot } from "../../src/tts/vocalizer";
 
 function createFakeVocalizer() {
 	let muted = false;
+	let paused = false;
 	let speed = 1.0;
 	let speaking = true;
 	let activeChunkIndex = 1;
@@ -23,6 +24,7 @@ function createFakeVocalizer() {
 		getWatcherSnapshot(): SpeechWatcherSnapshot {
 			return {
 				speaking,
+				paused,
 				muted,
 				speed,
 				voice: "easton",
@@ -67,6 +69,18 @@ function createFakeVocalizer() {
 			calls.push(`speed:${next}`);
 			speed = Math.min(1.3, Math.max(0.8, next));
 			return speed;
+		},
+		setPaused(next: boolean): boolean {
+			calls.push(`pause:${next}`);
+			paused = next;
+			speaking = !next;
+			return paused;
+		},
+		seekSeconds(deltaSeconds: number): boolean {
+			calls.push(`seek:${deltaSeconds}`);
+			activeChunkIndex = deltaSeconds < 0 ? Math.max(0, activeChunkIndex - 1) : Math.min(chunks.length - 1, activeChunkIndex + 1);
+			if (!paused) speaking = true;
+			return true;
 		},
 	};
 }
@@ -172,6 +186,30 @@ describe("startSpeechWatcherBridge", () => {
 			expect(previewRes.status).toBe(200);
 			expect(((await previewRes.json()) as Record<string, unknown>).ok).toBe(true);
 
+			const pauseRes = await fetch(`${baseUrl}/pause`, {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ paused: true }),
+			});
+			expect(pauseRes.status).toBe(200);
+			expect(((await pauseRes.json()) as Record<string, unknown>).paused).toBe(true);
+
+			const seekBackRes = await fetch(`${baseUrl}/seek`, {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ deltaSeconds: -15 }),
+			});
+			expect(seekBackRes.status).toBe(200);
+			expect(((await seekBackRes.json()) as Record<string, unknown>).ok).toBe(true);
+
+			const seekFwdRes = await fetch(`${baseUrl}/seek`, {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ deltaSeconds: 30 }),
+			});
+			expect(seekFwdRes.status).toBe(200);
+			expect(((await seekFwdRes.json()) as Record<string, unknown>).ok).toBe(true);
+
 			expect(state.liveBubbleText).toBe("Second sentence. Third sentence.");
 			expect(state.liveStreaming).toBe(true);
 			expect(fake.calls).toEqual([
@@ -181,6 +219,9 @@ describe("startSpeechWatcherBridge", () => {
 				"mute:true",
 				"speed:1.15",
 				"preview:hugh:notify",
+				"pause:true",
+				"seek:-15",
+				"seek:30",
 			]);
 		} finally {
 			handle.stop();

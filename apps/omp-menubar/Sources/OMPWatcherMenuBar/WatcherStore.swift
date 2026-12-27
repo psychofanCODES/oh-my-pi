@@ -49,6 +49,10 @@ final class WatcherStore: ObservableObject {
         state?.muted == true
     }
 
+    var isPaused: Bool {
+        state?.paused == true
+    }
+
     var liveBubbleText: String {
         state?.liveBubbleText ?? ""
     }
@@ -66,7 +70,7 @@ final class WatcherStore: ObservableObject {
         if st.thinkingTransforming == true {
             return .paraphrasing
         }
-        if st.muted || !lfmOnline || lfmLoading {
+        if st.muted || st.paused == true || !lfmOnline || lfmLoading {
             return .warn
         }
         return .ready
@@ -200,9 +204,10 @@ final class WatcherStore: ObservableObject {
     private func emitIconUpdate(force: Bool = false) {
         let status = colorStatus
         let muted = isMuted
+        let paused = isPaused
         let animated = (status == .speaking || status == .paraphrasing || lfmLoading)
         let phase = animated ? wavePhase : 0
-        let sig = "\(status)-\(muted)-\(phase)"
+        let sig = "\(status)-\(muted)-\(paused)-\(phase)"
         if force || sig != lastIconSignature {
             lastIconSignature = sig
             onStatusChange?(status)
@@ -281,7 +286,7 @@ final class WatcherStore: ObservableObject {
     private func postControl(_ path: String, body: [String: Any] = [:]) async -> Bool {
         guard let ptr = pointer ?? loadPointer(),
               let url = URL(string: "http://127.0.0.1:\(ptr.port)\(path)") else {
-            statusMessage = "Start or restart omfl -yt -c to connect."
+            statusMessage = "Start or restart ompl to connect."
             return false
         }
         var req = URLRequest(url: url)
@@ -344,6 +349,22 @@ final class WatcherStore: ObservableObject {
         }
     }
 
+    func togglePause() {
+        let next = !(state?.paused ?? false)
+        Task {
+            statusMessage = next ? "Narration paused." : "Resuming narration."
+            _ = await postControl("/pause", body: ["paused": next])
+        }
+    }
+
+    func seek(deltaSeconds: Double) {
+        let label = deltaSeconds < 0 ? "Rewound \(Int(abs(deltaSeconds)))s." : "Skipped ahead \(Int(deltaSeconds))s."
+        Task {
+            let ok = await postControl("/seek", body: ["deltaSeconds": deltaSeconds])
+            statusMessage = ok ? label : "Nothing to seek yet."
+        }
+    }
+
     func setSpeed(_ speed: Double) {
         Task {
             statusMessage = String(format: "Speed set to %.2fx.", speed)
@@ -355,7 +376,7 @@ final class WatcherStore: ObservableObject {
         Task {
             statusMessage = "Waking LFM3…"
             let ok = await postControl("/lfm/wake")
-            statusMessage = ok ? "LFM3 wake requested." : "Open omfl first to wake LFM3."
+            statusMessage = ok ? "LFM3 wake requested." : "Open ompl first to wake LFM3."
             await probeInfra()
             emitIconUpdate()
         }

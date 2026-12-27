@@ -97,6 +97,7 @@ export interface SpeechUtteranceRecord {
 
 export interface SpeechWatcherSnapshot {
 	speaking: boolean;
+	paused: boolean;
 	muted: boolean;
 	speed: number;
 	voice: string;
@@ -240,6 +241,9 @@ export class Vocalizer {
 	#suspensions = 0;
 	/** User mute toggle from the menu-bar watcher. */
 	#muted = false;
+	/** User pause state and resume cursor (utterance ID + chunk index). */
+	#paused = false;
+	#pausedTarget: { utteranceId: number; chunkIndex: number } | null = null;
 	/** Monotonic ID for spoken utterances tracked in history. */
 	#utteranceSeq = 0;
 	/** Recent utterances kept for transcript display and replay/rewind. */
@@ -316,6 +320,8 @@ export class Vocalizer {
 			return;
 		}
 		if (!text) return;
+		this.#paused = false;
+		this.#pausedTarget = null;
 		if (this.#enhanced || (!this.#speakable && this.#enhancer && cfgSpeechEnhanced.get(speechSettings))) {
 			this.#pushEnhanced(text);
 			return;
@@ -462,6 +468,7 @@ export class Vocalizer {
 		const liveBubbleText = extractLastTwoSentences(this.#liveStreamBuffer || spokenFallback);
 		return {
 			speaking: this.isSpeaking(),
+			paused: this.#paused,
 			muted: this.#muted,
 			speed: cfgSpeechSpeed.get(speechSettings),
 			voice: lastChunkVoice ?? resolveDynamicVoice("", speechSettings, defaultVoice),
@@ -481,8 +488,91 @@ export class Vocalizer {
 	/** Toggle mute; muting stops active playback immediately. */
 	setMuted(muted: boolean): boolean {
 		this.#muted = muted;
-		if (muted) this.clear();
+		if (muted) {
+			this.#paused = false;
+			this.#pausedTarget = null;
+			this.clear();
+		}
 		return this.#muted;
+	}
+
+	/** Pause playback while remembering the exact utterance/sentence cursor for resume. */
+	pause(): boolean {
+		const target =
+			(this.#activeRecordId !== null
+				? this.#history.find(item => item.id === this.#activeRecordId && item.chunks.length > 0)
+				: undefined) ?? [...this.#history].reverse().find(item => item.chunks.length > 0);
+		if (target) {
+			const chunkIndex = Math.max(
+				0,
+				Math.min(this.#activeChunkIndex >= 0 ? this.#activeChunkIndex : 0, target.chunks.length - 1),
+			);
+			this.#pausedTarget = { utteranceId: target.id, chunkIndex };
+		}
+		this.#paused = true;
+		this.clear();
+		return true;
+	}
+
+	/** Resume playback from the paused utterance/sentence cursor (or latest reply). */
+	resume(): boolean {
+		const saved = this.#pausedTarget;
+		this.#paused = false;
+		this.#pausedTarget = null;
+		if (saved) {
+			return this.replay({ utteranceId: saved.utteranceId, fromIndex: saved.chunkIndex });
+		}
+		return this.replay({ fromIndex: 0 });
+	}
+
+	/** Set explicit pause state (true = pause, false = resume). */
+	setPaused(paused: boolean): boolean {
+		if (paused) {
+			this.pause();
+			return this.#paused;
+		}
+		this.resume();
+		return this.#paused;
+	}
+
+	/** Seek backward/forward approximately `deltaSeconds` across spoken sentence chunks. */
+	seekSeconds(deltaSeconds: number): boolean {
+		const preferredId = this.#activeRecordId ?? this.#pausedTarget?.utteranceId ?? null;
+		const target =
+			(preferredId !== null
+				? this.#history.find(item => item.id === preferredId && item.chunks.length > 0)
+				: undefined) ?? [...this.#history].reverse().find(item => item.chunks.length > 0);
+		if (!target || target.chunks.length === 0 || !Number.isFinite(deltaSeconds) || deltaSeconds === 0) return false;
+
+		const baseIndex = Math.max(
+			0,
+			Math.min(
+				this.#activeChunkIndex >= 0
+					? this.#activeChunkIndex
+					: (this.#pausedTarget?.chunkIndex ?? target.chunks.length - 1),
+				target.chunks.length - 1,
+			),
+		);
+		const targetMs = Math.abs(deltaSeconds) * 1000;
+		const step = deltaSeconds < 0 ? -1 : 1;
+		let idx = baseIndex;
+		let accumulatedMs = 0;
+
+		while (idx + step >= 0 && idx + step < target.chunks.length) {
+			idx += step;
+			const chunk = target.chunks[idx]!;
+			const estMs = chunk.durationMs ?? Math.max(1200, Math.round(chunk.text.length * 65));
+			accumulatedMs += estMs;
+			if (accumulatedMs >= targetMs) break;
+		}
+
+		if (this.#paused) {
+			this.#pausedTarget = { utteranceId: target.id, chunkIndex: idx };
+			this.#activeRecordId = target.id;
+			this.#activeChunkIndex = idx;
+			return true;
+		}
+		return this.replay({ utteranceId: target.id, fromIndex: idx });
 	}
 
 	/** Replay a recorded utterance (or slice starting at `fromIndex`) without re-running LFM3 rewriting. */
@@ -494,6 +584,8 @@ export class Vocalizer {
 		if (!target || target.chunks.length === 0) return false;
 		const startIndex = Math.max(0, Math.min(Math.floor(options?.fromIndex ?? 0), target.chunks.length - 1));
 		const slice = target.chunks.slice(startIndex);
+		this.#paused = false;
+		this.#pausedTarget = null;
 		this.clear();
 		this.#activeRecordId = target.id;
 		this.#activeChunkIndex = startIndex;

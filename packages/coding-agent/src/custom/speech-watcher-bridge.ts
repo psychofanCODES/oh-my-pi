@@ -40,6 +40,8 @@ export interface SpeechWatcherBridgeOptions {
 		"getWatcherSnapshot" | "clear" | "rewind" | "replay" | "setMuted" | "setSpeed"
 	> & {
 		previewVoice?: Vocalizer["previewVoice"];
+		setPaused?: Vocalizer["setPaused"];
+		seekSeconds?: Vocalizer["seekSeconds"];
 	};
 	settings?: Settings;
 	cwd: () => string;
@@ -196,6 +198,17 @@ export function startSpeechWatcherBridge(options: SpeechWatcherBridgeOptions): S
 				const target = typeof body.muted === "boolean" ? body.muted : !current;
 				const muted = options.vocalizer.setMuted(target);
 				return jsonResponse(snapshotPayload(port, { ok: true, muted }));
+			}
+			if (url.pathname === "/pause") {
+				const current = options.vocalizer.getWatcherSnapshot().paused;
+				const target = typeof body.paused === "boolean" ? body.paused : !current;
+				const paused = options.vocalizer.setPaused ? options.vocalizer.setPaused(target) : current;
+				return jsonResponse(snapshotPayload(port, { ok: Boolean(options.vocalizer.setPaused), paused }));
+			}
+			if (url.pathname === "/seek") {
+				const raw = typeof body.deltaSeconds === "number" && Number.isFinite(body.deltaSeconds) ? body.deltaSeconds : -15;
+				const ok = options.vocalizer.seekSeconds ? options.vocalizer.seekSeconds(raw) : false;
+				return jsonResponse(snapshotPayload(port, { ok }));
 			}
 			if (url.pathname === "/speed") {
 				const raw = typeof body.speed === "number" && Number.isFinite(body.speed) ? body.speed : 1.0;

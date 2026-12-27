@@ -38,6 +38,7 @@ struct SpeechWatcherState: Codable, Equatable {
     let sessionId: String?
     let updatedAt: Double?
     let speaking: Bool
+    let paused: Bool?
     let muted: Bool
     let speed: Double
     let voice: String

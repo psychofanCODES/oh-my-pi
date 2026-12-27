@@ -297,68 +297,103 @@ struct WatcherView: View {
     }
 
     private var transportRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            HoverActionButton(
+                role: .primary,
+                enabled: store.connected && !store.displayedChunks.isEmpty,
+                cornerRadius: 8.5,
+                horizontalPadding: 6,
+                height: 34,
+                expandWidth: true,
+                action: { store.seek(deltaSeconds: -15) }
+            ) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "gobackward.15")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("15s")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+            }
+            .help("Rewind 15 seconds")
+
+            HoverActionButton(
+                role: .primary,
+                enabled: store.connected && (store.state?.speaking == true || store.isPaused || !store.displayedChunks.isEmpty),
+                active: store.isPaused,
+                activeTint: Color(red: 0.96, green: 0.74, blue: 0.12),
+                cornerRadius: 8.5,
+                horizontalPadding: 6,
+                height: 34,
+                expandWidth: true,
+                action: { store.togglePause() }
+            ) {
+                HStack(spacing: 4) {
+                    Image(systemName: store.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(store.isPaused ? "Play" : "Pause")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+            }
+
+            HoverActionButton(
+                role: .primary,
+                enabled: store.connected && !store.displayedChunks.isEmpty,
+                cornerRadius: 8.5,
+                horizontalPadding: 6,
+                height: 34,
+                expandWidth: true,
+                action: { store.seek(deltaSeconds: 30) }
+            ) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "goforward.30")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("30s")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+            }
+            .help("Forward 30 seconds")
+
             HoverActionButton(
                 role: .destructive,
                 enabled: store.connected,
-                cornerRadius: 9,
-                height: 36,
-                expandWidth: true,
+                cornerRadius: 8.5,
+                horizontalPadding: 0,
+                height: 34,
+                fixedWidth: 36,
                 action: { store.stopSpeech() }
             ) {
-                HStack(spacing: 6) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("Stop")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .bold))
             }
+            .help("Stop narration")
 
             HoverActionButton(
                 role: .primary,
                 enabled: store.connected && !store.displayedChunks.isEmpty,
-                cornerRadius: 9,
-                height: 36,
-                expandWidth: true,
-                action: { store.rewindOneSentence() }
-            ) {
-                HStack(spacing: 5) {
-                    Image(systemName: "gobackward")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Back 1")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-            }
-
-            HoverActionButton(
-                role: .primary,
-                enabled: store.connected && !store.displayedChunks.isEmpty,
-                cornerRadius: 9,
-                height: 36,
-                expandWidth: true,
+                cornerRadius: 8.5,
+                horizontalPadding: 0,
+                height: 34,
+                fixedWidth: 36,
                 action: { store.replay(utteranceId: store.selectedUtteranceId, fromIndex: 0) }
             ) {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text("Replay")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 11.5, weight: .semibold))
             }
+            .help("Replay from start")
 
             HoverActionButton(
                 role: .primary,
                 enabled: store.connected,
                 active: store.state?.muted == true,
                 activeTint: Color(red: 0.96, green: 0.74, blue: 0.12),
-                cornerRadius: 9,
+                cornerRadius: 8.5,
                 horizontalPadding: 0,
-                height: 36,
-                fixedWidth: 38,
+                height: 34,
+                fixedWidth: 36,
                 action: { store.toggleMute() }
             ) {
                 Image(systemName: (store.state?.muted == true) ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
             }
             .help((store.state?.muted == true) ? "Unmute voice" : "Mute voice")
         }
@@ -500,11 +535,11 @@ struct WatcherView: View {
             Text("No live OMP session connected")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text("When you're ready, exit your old omfl tab and run:")
+            Text("Click Coordinator below or run:")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text("omfl -yt -c")
+            Text("ompl")
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Color(red: 0.54, green: 0.74, blue: 1.00))
                 .padding(.horizontal, 10)
@@ -634,9 +669,10 @@ struct WatcherView: View {
     private var connectionSubtitle: String {
         if let err = store.lastError { return err }
         guard store.connected, let st = store.state else {
-            return "Waiting for omfl session"
+            return "Waiting for ompl session"
         }
         if st.speaking { return "Speaking aloud right now" }
+        if st.paused == true { return "Connected · Narration paused" }
         if st.thinkingTransforming == true { return "LFM3 paraphrasing thinking…" }
         if st.muted { return "Connected · Voice muted" }
         if let cwd = st.cwd, !cwd.isEmpty {
